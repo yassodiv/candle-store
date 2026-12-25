@@ -11,3 +11,4 @@ backups/
 exports/
 .claude/
 design/
+__pycache__/
