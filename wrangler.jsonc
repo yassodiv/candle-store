@@ -9,7 +9,12 @@
     { "binding": "DB", "database_name": "wanas", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }
   ],
   "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "wanas-media" }],
-  // Daily backup of the database to R2 at 01:00 UTC
-  "triggers": { "crons": ["0 1 * * *"] },
+  // 01:00 UTC: daily backup to R2. Every 15 minutes: resend order alerts that failed.
+  "triggers": { "crons": ["0 1 * * *", "*/15 * * * *"] },
+  // Only the shop's own domain is public. Before going live add:
+  //   "routes": [{ "pattern": "DOMAIN", "custom_domain": true }],
+  //   "vars": { "SITE_URL": "https://DOMAIN" },
+  "workers_dev": false,
+  "preview_urls": false,
   "observability": { "enabled": true }
 }

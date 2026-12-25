@@ -3,6 +3,7 @@ export type Env = {
   MEDIA: R2Bucket;
   ASSETS: Fetcher;
   DEV_MODE?: string;
+  SITE_URL?: string;
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
   TURNSTILE_SITE_KEY?: string;
@@ -20,9 +21,9 @@ export type Product = {
 export type Status = "new" | "confirmed" | "shipped" | "delivered" | "cancelled" | "returned";
 
 export type Order = {
-  id: number; key: string; name: string; phone: string; governorate: string; address: string;
+  id: number; key: string; fingerprint: string; name: string; phone: string; governorate: string; address: string;
   notes: string; subtotal: number; shipping: number; total: number; status: Status;
-  created_at: number; updated_at: number;
+  created_at: number; updated_at: number; notified_at: number | null;
 };
 
 export type OrderItem = { order_id: number; product_id: number; name: string; unit_price: number; qty: number };

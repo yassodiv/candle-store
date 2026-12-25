@@ -4,7 +4,7 @@ import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { cairoMonthStart, csvCell } from "../src/admin.ts";
 import { isOwner } from "../src/auth.ts";
 import { app } from "../src/index.ts";
-import { backup, imageType } from "../src/services.ts";
+import { backup, imageType, ipBucket, notifyOwner, resendAlerts } from "../src/services.ts";
 import type { Env } from "../src/types.ts";
 import { body, reset, testEnv } from "./helpers.ts";
 
@@ -20,7 +20,7 @@ const call = (url: string, init?: RequestInit, e = env) =>
 const order = (b: unknown, e = env) => call("/api/orders", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) }, e);
 const form = (url: string, data: Record<string, string | File>, origin = "http://localhost") => {
   const f = new FormData();
-  for (const [k, v] of Object.entries(data)) f.set(k, v);
+  for (const [k, v] of Object.entries({ token: crypto.randomUUID(), ...data })) f.set(k, v);
   return call(url, { method: "POST", body: f, headers: { origin } });
 };
 
@@ -94,7 +94,61 @@ test("backups are saved but cannot be downloaded from the site", async () => {
   assert.equal((await call(`/img/${key}`)).status, 404);
 });
 
+test("pressing save twice changes the stock once and adds one candle", async () => {
+  const again = { name: "فانيليا", price: "250", stock: "10", token: crypto.randomUUID() };
+  assert.deepEqual((await Promise.all([form("/admin/products/1", again), form("/admin/products/1", again)])).map((r) => r.status), [303, 303]);
+  assert.equal((await env.DB.prepare("SELECT stock FROM products WHERE id = 1").first<{ stock: number }>())!.stock, 15);
+  const add = { name: "جديدة", price: "100", stock: "1", token: crypto.randomUUID() };
+  await form("/admin/products/new", add);
+  await form("/admin/products/new", add);
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM products WHERE name = 'جديدة'").first<{ n: number }>())!.n, 1);
+});
+
+test("a mistake in a dashboard form keeps what was typed", async () => {
+  const product = await (await form("/admin/products/new", { name: "x", price: "250.5", stock: "20" })).text();
+  assert.ok(product.includes('value="250.5"') && product.includes('value="20"'));
+  const res = await form("/admin/shipping", { القاهرة: "75.5", الجيزة: "65" });
+  assert.equal(res.status, 400);
+  const page = await res.text();
+  assert.ok(page.includes('value="75.5"') && page.includes('value="65"') && page.includes("راجع: القاهرة."));
+  assert.equal((await env.DB.prepare("SELECT fee FROM shipping_rates WHERE governorate = 'القاهرة'").first<{ fee: number }>())!.fee, 60);
+});
+
+test("sales are counted in the month they are delivered", async () => {
+  const { id } = (await (await order(body())).json()) as { id: number };
+  await env.DB.prepare("UPDATE orders SET status = 'delivered', created_at = ? WHERE id = ?").bind(Date.now() - 40 * 86_400_000, id).run();
+  assert.ok((await (await call("/admin")).text()).includes("500 جنيه"));
+});
+
+test("a missed Telegram alert is sent later, once, without customer details", async () => {
+  const { id } = (await (await order(body())).json()) as { id: number };
+  await env.DB.prepare("UPDATE orders SET created_at = 0 WHERE id = ?").bind(id).run();
+  const tg = { ...env, TELEGRAM_BOT_TOKEN: "test", TELEGRAM_CHAT_ID: "1", SITE_URL: LIVE };
+  const real = globalThis.fetch;
+  const sent: string[] = [];
+  let up = false;
+  globalThis.fetch = (async (_url: unknown, init: RequestInit) => { sent.push(String(init.body)); return new Response("", { status: up ? 200 : 500 }); }) as typeof fetch;
+  try {
+    await notifyOwner(tg, id, LIVE);
+    up = true;
+    await resendAlerts(tg);
+    await resendAlerts(tg);
+  } finally { globalThis.fetch = real; }
+  assert.equal(sent.length, 2);
+  assert.ok(sent[1]!.includes(`${LIVE}/admin/orders/${id}`) && !sent[1]!.includes("عميل") && !sent[1]!.includes("0100"));
+});
+
+test("dashboard forms work in older browsers and can reach the sign-in page", async () => {
+  const res = await call("/admin", {}, { ...env, ACCESS_TEAM_DOMAIN: "t.example" });
+  assert.equal(res.headers.get("referrer-policy"), "same-origin");
+  assert.match(res.headers.get("content-security-policy")!, /form-action 'self' https:\/\/t\.example/);
+  assert.equal((await call("/admin/ping")).status, 204);
+});
+
 test("small rules", () => {
+  assert.equal(ipBucket("203.0.113.9"), "203.0.113.9");
+  assert.equal(ipBucket("2001:db8:0:1::5"), ipBucket("2001:0db8::1:9:9:9:9"));
+  assert.notEqual(ipBucket("2001:db8:0:1::5"), ipBucket("2001:db8:0:2::5"));
   assert.equal(csvCell('=1+"a"'), `"'=1+""a"""`);
   assert.equal(imageType(new Uint8Array([0xff, 0xd8, 0xff])), "image/jpeg");
   assert.equal(new Date(cairoMonthStart(Date.UTC(2026, 11, 25))).toISOString(), "2026-11-30T22:00:00.000Z");

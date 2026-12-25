@@ -24,6 +24,7 @@ CREATE TABLE shipping_rates (
 CREATE TABLE orders (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   key TEXT NOT NULL UNIQUE,                       -- idempotency key and private thank-you link
+  fingerprint TEXT NOT NULL,                      -- hash of the request, to tell a retry from a changed order
   name TEXT NOT NULL,
   phone TEXT NOT NULL,
   governorate TEXT NOT NULL,
@@ -35,7 +36,8 @@ CREATE TABLE orders (
   status TEXT NOT NULL DEFAULT 'new'
     CHECK (status IN ('new','confirmed','shipped','delivered','cancelled','returned')),
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  notified_at INTEGER                             -- when the owner's alert was accepted
 );
 CREATE INDEX orders_status ON orders (status, created_at);
 CREATE INDEX orders_phone ON orders (phone, created_at);
@@ -49,6 +51,9 @@ CREATE TABLE order_items (
   qty INTEGER NOT NULL CHECK (qty > 0),
   PRIMARY KEY (order_id, product_id)
 );
+
+-- One-time tokens, so pressing save twice changes the stock once
+CREATE TABLE form_tokens (token TEXT PRIMARY KEY, at INTEGER NOT NULL);
 
 CREATE TABLE rate_hits (bucket TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX rate_hits_bucket ON rate_hits (bucket, at);

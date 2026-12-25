@@ -12,7 +12,7 @@ export async function testEnv() {
 
 export async function reset(db: D1Database) {
   await db.batch([
-    "DELETE FROM order_items", "DELETE FROM orders", "DELETE FROM products", "DELETE FROM rate_hits",
+    "DELETE FROM order_items", "DELETE FROM orders", "DELETE FROM products", "DELETE FROM rate_hits", "DELETE FROM form_tokens",
     "UPDATE shipping_rates SET fee = NULL",
     "UPDATE shipping_rates SET fee = 60 WHERE governorate = 'القاهرة'",
     "INSERT INTO products (id,slug,name,price,stock) VALUES (1,'vanilla','فانيليا',250,5),(2,'oud','عود',300,1)",

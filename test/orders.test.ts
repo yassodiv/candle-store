@@ -58,6 +58,17 @@ test("a double click makes one order", async () => {
   assert.equal(await stock(1), 3);
 });
 
+test("a changed order after a lost reply is never reported as saved", async () => {
+  const first = parse();
+  const a = await createOrder(db, first, "ip");
+  assert.ok(a.ok);
+  for (const change of [{ address: "عنوان جديد مختلف تمامًا" }, { phone: "01111111111" }, { items: [{ id: 1, qty: 3 }], expectedTotal: 810 }]) {
+    const r = await createOrder(db, { ...first, ...change }, "ip");
+    assert.ok(!r.ok && r.status === 409 && r.url === `/thanks/${first.key}`);
+  }
+  assert.equal(await count(), 1);
+});
+
 test("two customers cannot both buy the last candle", async () => {
   const last = { items: [{ id: 2, qty: 1 }], expectedTotal: 360 };
   const rs = await Promise.all([

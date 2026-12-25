@@ -1,3 +1,4 @@
+import { sha256 } from "./services.ts";
 import type { Order, Product, Rate, Status } from "./types.ts";
 
 const HOUR = 3_600_000;
@@ -10,8 +11,8 @@ export type OrderInput = {
   key: string; name: string; phone: string; governorate: string; address: string; notes: string;
   items: { id: number; qty: number }[]; expectedTotal: number;
 };
-export type Fail = { ok: false; status: 400 | 409 | 429; message: string };
-export type Created = { ok: true; id: number; key: string; total: number; duplicate: boolean };
+export type Fail = { ok: false; status: 400 | 409 | 429; message: string; url?: string };
+export type Created = { ok: true; id: number; key: string; total: number };
 
 const fail = (status: Fail["status"], message: string): Fail => ({ ok: false, status, message });
 
@@ -65,11 +66,20 @@ export function parseOrder(body: unknown): OrderInput | Fail {
 const findByKey = (db: D1Database, key: string) =>
   db.prepare("SELECT * FROM orders WHERE key = ?").bind(key).first<Order>();
 
-const asCreated = (o: Order, duplicate: boolean): Created => ({ ok: true, id: o.id, key: o.key, total: o.total, duplicate });
+const created = (o: Order): Created => ({ ok: true, id: o.id, key: o.key, total: o.total });
+
+/** A repeat of the same request succeeds. A changed one must never be swallowed as if it had been saved. */
+const repeated = (o: Order, fingerprint: string): Created | Fail => o.fingerprint === fingerprint ? created(o) : {
+  ...fail(409, `طلبك الأول رقم ${o.id} اتسجّل فعلًا بالبيانات القديمة. لو عايز تعدّله، قول لنا لما نكلمك. ولو عايز طلب جديد كمان، دوس تأكيد تاني.`),
+  url: `/thanks/${o.key}`,
+};
 
 export async function createOrder(db: D1Database, input: OrderInput, ipHash: string, now = Date.now()): Promise<Created | Fail> {
+  const { key: _, ...content } = input;
+  const items = [...input.items].sort((a, b) => a.id - b.id);
+  const fingerprint = await sha256(JSON.stringify({ ...content, items }));
   const existing = await findByKey(db, input.key);
-  if (existing) return asCreated(existing, true);
+  if (existing) return repeated(existing, fingerprint);
 
   const [byPhone, byIp] = await Promise.all([
     db.prepare("SELECT COUNT(*) n FROM orders WHERE phone = ? AND created_at > ?").bind(input.phone, now - HOUR).first<{ n: number }>(),
@@ -100,9 +110,9 @@ export async function createOrder(db: D1Database, input: OrderInput, ipHash: str
   // either one rolls everything back.
   try {
     await db.batch([
-      db.prepare(`INSERT INTO orders (key,name,phone,governorate,address,notes,subtotal,shipping,total,created_at,updated_at)
-                  VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
-        .bind(input.key, input.name, input.phone, input.governorate, input.address, input.notes, subtotal, rate.fee, total, now, now),
+      db.prepare(`INSERT INTO orders (key,fingerprint,name,phone,governorate,address,notes,subtotal,shipping,total,created_at,updated_at)
+                  VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .bind(input.key, fingerprint, input.name, input.phone, input.governorate, input.address, input.notes, subtotal, rate.fee, total, now, now),
       ...input.items.flatMap(({ id, qty }) => {
         const p = products.get(id)!;
         return [
@@ -116,11 +126,11 @@ export async function createOrder(db: D1Database, input: OrderInput, ipHash: str
     ]);
   } catch (err) {
     const raced = await findByKey(db, input.key);
-    if (raced) return asCreated(raced, true);
+    if (raced) return repeated(raced, fingerprint);
     if (String(err).includes("CHECK constraint failed")) return fail(409, "الكمية خلصت وإنت بتطلب. راجع السلة.");
     throw err;
   }
-  return asCreated((await findByKey(db, input.key))!, false);
+  return created((await findByKey(db, input.key))!);
 }
 
 export const NEXT: Record<Status, Status[]> = {

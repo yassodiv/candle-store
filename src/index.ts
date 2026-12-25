@@ -3,23 +3,26 @@ import { html } from "hono/html";
 import { HTTPException } from "hono/http-exception";
 import { secureHeaders } from "hono/secure-headers";
 import { admin } from "./admin.ts";
-import { backup } from "./services.ts";
+import { backup, resendAlerts } from "./services.ts";
 import { shop } from "./shop.ts";
 import type { Env } from "./types.ts";
 import { shopPage } from "./ui.ts";
 
 export const app = new Hono<{ Bindings: Env }>();
 
-app.use(secureHeaders({
+app.use((c, next) => secureHeaders({
+  // "no-referrer" would send Origin: null with the dashboard's own forms, which the CSRF check refuses.
+  referrerPolicy: "same-origin",
   contentSecurityPolicy: {
     defaultSrc: ["'self'"],
     scriptSrc: ["'self'", "https://challenges.cloudflare.com"],
     frameSrc: ["https://challenges.cloudflare.com"],
     styleSrc: ["'self'", "'unsafe-inline'"],
     imgSrc: ["'self'", "data:"],
-    objectSrc: ["'none'"], baseUri: ["'none'"], formAction: ["'self'"], frameAncestors: ["'none'"],
+    objectSrc: ["'none'"], baseUri: ["'none'"], // An expired sign-in answers a form with a redirect to the team's login page.
+    formAction: ["'self'", ...(c.env.ACCESS_TEAM_DOMAIN ? [`https://${c.env.ACCESS_TEAM_DOMAIN}`] : [])], frameAncestors: ["'none'"],
   },
-}));
+})(c, next));
 app.route("/admin", admin);
 app.route("/", shop);
 
@@ -36,5 +39,8 @@ app.onError((err, c) => {
 
 export default {
   fetch: app.fetch,
-  async scheduled(_event, env) { await backup(env); },
+  async scheduled(event, env) {
+    if (event.cron === "0 1 * * *") await backup(env);
+    else await resendAlerts(env);
+  },
 } satisfies ExportedHandler<Env>;

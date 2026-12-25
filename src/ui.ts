@@ -32,7 +32,7 @@ export function picture(p: Product, eager = false) {
     <path d="M54 92h92v72a10 10 0 0 1-10 10H64a10 10 0 0 1-10-10Z" fill="var(--c)"/>
     <path d="M50 76v88a14 14 0 0 0 14 14h72a14 14 0 0 0 14-14V76" fill="none" stroke="#fff" stroke-opacity=".85" stroke-width="5" stroke-linecap="round"/>
     <rect x="68" y="112" width="64" height="42" rx="3" fill="#fffdfa"/>
-    <text x="100" y="140" text-anchor="middle" font-family="Aref Ruqaa" font-weight="700" font-size="20" fill="#2b1638">${p.name}</text>
+    <text x="100" y="140" text-anchor="middle" font-family="Aref Ruqaa" font-weight="700" font-size="20" fill="#2b1638">${p.name.length <= 9 ? p.name : BRAND}</text>
   </svg>`;
 }
 

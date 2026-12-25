@@ -1,7 +1,9 @@
 const read = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
+const forget = (k) => { try { localStorage.removeItem(k); } catch {} };
 const $ = (s) => document.querySelector(s);
 const money = (n) => `${n.toLocaleString("en-US")} جنيه`;
+const MAX = 20;
 let cart = read("wanas-cart", {});
 
 function showCount() {
@@ -16,88 +18,129 @@ function toast(text) {
   el.textContent = text;
   el.classList.add("on");
   clearTimeout(timer);
-  timer = setTimeout(() => el.classList.remove("on"), 2500);
+  timer = setTimeout(() => { el.classList.remove("on"); el.textContent = ""; }, 3000);
 }
 
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-add]");
   if (!b) return;
   cart = read("wanas-cart", {});
-  cart[b.dataset.add] = Math.min((cart[b.dataset.add] ?? 0) + 1, 20);
+  cart[b.dataset.add] = Math.min((cart[b.dataset.add] ?? 0) + 1, MAX);
   toast(write("wanas-cart", cart) ? `${b.dataset.name} اتضافت للسلة` : "المتصفح مانع حفظ السلة. جرّب من غير وضع التصفح الخاص.");
   showCount();
 });
-// Keeps the count right after the back button or a change in another tab.
-addEventListener("pageshow", () => { cart = read("wanas-cart", {}); showCount(); });
 
 const form = $("[data-order]");
+// The cart can change in another tab, or while this page sits behind the back button.
+let refresh = () => { cart = read("wanas-cart", {}); showCount(); };
+addEventListener("pageshow", (e) => { if (e.persisted) refresh(true); });
+addEventListener("storage", (e) => { if (e.key === "wanas-cart" || e.key === null) refresh(); });
+showCount();
 if (form) checkout();
 
-async function checkout() {
+function checkout() {
   let products = [];
+  let sending = false;
+  const button = form.querySelector("button");
   const error = $("[data-error]");
+  const notice = $("[data-notice]");
 
-  const load = async () => {
+  const setSending = (on, label = "أكّد الطلب") => { sending = on; button.disabled = on; button.textContent = label; };
+
+  /** Gets current prices, stock and shipping, and trims the cart to what is available. */
+  async function load() {
     const res = await fetch("/api/catalog");
     if (!res.ok) throw new Error();
-    products = await res.json();
+    const data = await res.json();
+    products = data.products;
+    cart = read("wanas-cart", {});
     let changed = false;
     for (const id of Object.keys(cart)) {
       const p = products.find((x) => String(x.id) === id);
-      const max = p ? Math.min(p.stock, 20) : 0;
-      if (cart[id] > max) { changed = true; max ? (cart[id] = max) : delete cart[id]; }
+      const max = p ? Math.min(p.stock, MAX) : 0;
+      if (!(cart[id] <= max)) { changed = true; max ? (cart[id] = max) : delete cart[id]; }
     }
-    write("wanas-cart", cart);
+    if (changed) write("wanas-cart", cart);
+
+    const chosen = form.governorate.value;
+    form.governorate.replaceChildren(new Option("اختار", ""), ...data.rates.map((r) => {
+      const o = new Option(r.governorate, r.governorate);
+      o.dataset.fee = r.fee;
+      return o;
+    }));
+    form.governorate.value = data.rates.some((r) => r.governorate === chosen) ? chosen : "";
     draw();
     return changed;
-  };
+  }
+
   const totals = () => {
     const subtotal = products.reduce((s, p) => s + p.price * (cart[p.id] ?? 0), 0);
     const fee = form.governorate.selectedOptions[0]?.dataset.fee;
     return { subtotal, fee: fee === undefined ? null : Number(fee) };
   };
-  const drawTotals = () => {
+  function drawTotals() {
     const { subtotal, fee } = totals();
     $("[data-subtotal]").textContent = money(subtotal);
     $("[data-shipping]").textContent = fee === null ? "اختار المحافظة" : money(fee);
     $("[data-total]").textContent = money(subtotal + (fee ?? 0));
-  };
+  }
+
+  function change(p, step) {
+    cart = read("wanas-cart", {});
+    const next = Math.min((cart[p.id] ?? 0) + step, p.stock, MAX);
+    next > 0 ? (cart[p.id] = next) : delete cart[p.id];
+    write("wanas-cart", cart);
+    draw();
+    toast(next > 0 ? `${p.name}: ${next}` : `${p.name} اتشالت من السلة`);
+    // The list was rebuilt, so put keyboard focus back on the nearest useful control.
+    ($(`[data-step="${p.id}:${step}"]:enabled`) ?? $(`[data-step="${p.id}:${-step}"]:enabled`)
+      ?? $("[data-lines] button:enabled") ?? $("[data-empty] a"))?.focus();
+  }
+
   function draw() {
     const lines = products.filter((p) => cart[p.id]);
     $("[data-empty]").hidden = lines.length > 0;
     $("[data-filled]").hidden = lines.length === 0;
     $("[data-lines]").replaceChildren(...lines.map((p) => {
-      const li = document.createElement("li");
-      const name = Object.assign(document.createElement("span"), { textContent: p.name });
-      const qty = Object.assign(document.createElement("div"), { className: "qty" });
-      const btn = (label, text, step, off) => {
-        const b = Object.assign(document.createElement("button"), { type: "button", textContent: text, disabled: off });
+      const make = (tag, props) => Object.assign(document.createElement(tag), props);
+      const step = (label, text, by, off) => {
+        const b = make("button", { type: "button", textContent: text, disabled: off, onclick: () => change(p, by) });
         b.setAttribute("aria-label", `${label} ${p.name}`);
-        b.dataset.step = `${p.id}:${step}`;
-        b.onclick = () => {
-          const next = cart[p.id] + step;
-          next > 0 ? (cart[p.id] = next) : delete cart[p.id];
-          write("wanas-cart", cart); draw(); showCount();
-          $(`[data-step="${p.id}:${step}"]:enabled`)?.focus();
-        };
+        b.dataset.step = `${p.id}:${by}`;
         return b;
       };
-      const n = Object.assign(document.createElement("output"), { textContent: cart[p.id] });
-      qty.append(btn("زوّد", "+", 1, cart[p.id] >= Math.min(p.stock, 20)), n, btn("قلّل", "−", -1, false));
-      li.append(name, qty, Object.assign(document.createElement("b"), { textContent: money(p.price * cart[p.id]) }));
+      const li = document.createElement("li");
+      const qty = make("div", { className: "qty" });
+      qty.append(step("زوّد", "+", 1, cart[p.id] >= Math.min(p.stock, MAX)), make("span", { className: "n", textContent: cart[p.id] }), step("قلّل", "−", -1, false));
+      li.append(make("span", { textContent: p.name }), qty, make("b", { textContent: money(p.price * cart[p.id]) }));
       return li;
     }));
     drawTotals();
+    showCount();
   }
 
-  form.governorate.onchange = drawTotals;
-  form.onsubmit = async (e) => {
-    e.preventDefault();
-    const button = form.querySelector("button");
-    if (button.disabled) return;
-    button.disabled = true;
-    button.textContent = "بنسجّل طلبك...";
-    error.textContent = "";
+  /** Waits for a fresh bot-check token. A used token is refused, and a new one takes a moment. */
+  async function botToken() {
+    if (!form.querySelector(".cf-turnstile")) return "";
+    for (let i = 0; i < 60; i++) {
+      const token = new FormData(form).get("cf-turnstile-response");
+      if (token) return token;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    return null;
+  }
+
+  function showError(text, url) {
+    // An emptied cart hides the form, so the reason goes above it.
+    const el = $("[data-filled]").hidden ? notice : error;
+    el.textContent = text;
+    if (url) el.append(" ", Object.assign(document.createElement("a"), { href: url, textContent: "شوف الطلب المسجّل" }));
+  }
+
+  async function send() {
+    const token = await botToken();
+    if (token === null) return showError("التأكد إنك مش روبوت لسه ماخلصش. لو ظهر مربع فوق الزرار دوس عليه، وجرّب تاني.");
+    setSending(true, "بنسجّل طلبك...");
     // The same key is reused until the order is confirmed, so a retry never makes a second order.
     let key = read("wanas-key", null);
     if (!key) {
@@ -112,33 +155,48 @@ async function checkout() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           key, name: f.get("name"), phone: f.get("phone"), governorate: f.get("governorate"),
-          address: f.get("address"), notes: f.get("notes"), turnstile: f.get("cf-turnstile-response"),
+          address: f.get("address"), notes: f.get("notes"), turnstile: token,
           items: Object.entries(cart).map(([id, qty]) => ({ id: Number(id), qty })), expectedTotal: subtotal + (fee ?? 0),
         }),
       });
       const data = await res.json();
       if (res.ok) {
+        forget("wanas-key");
         cart = {};
         write("wanas-cart", cart);
-        try { localStorage.removeItem("wanas-key"); } catch {}
-        location.href = data.url;
-        return;
+        location.replace(data.url);
+        return true;
       }
-      error.textContent = data.message;
-      if (res.status === 409) { await load(); showCount(); }
+      if (data.url) forget("wanas-key"); // that key belongs to an order that is already saved
+      if (res.status === 409) await load();
+      showError(data.message, data.url);
     } catch {
-      error.textContent = "الاتصال قطع. طلبك محفوظ هنا، دوس تاني لما النت يرجع.";
+      showError("الاتصال قطع. بياناتك لسه مكتوبة هنا، دوس تاني لما النت يرجع.");
     }
     window.turnstile?.reset();
-    button.disabled = false;
-    button.textContent = "أكّد الطلب";
+  }
+
+  form.governorate.onchange = drawTotals;
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    if (sending) return;
+    error.textContent = notice.textContent = "";
+    if (JSON.stringify(read("wanas-cart", {})) !== JSON.stringify(cart)) {
+      await refresh();
+      return showError("السلة اتغيّرت في صفحة تانية. راجعها وأكّد.");
+    }
+    setSending(true, "ثانية واحدة...");
+    if (!(await send())) setSending(false);
   };
 
-  try {
-    if (await load()) toast("عدّلنا السلة حسب المتاح دلوقتي");
-    showCount();
-  } catch {
-    $("[data-empty]").hidden = false;
-    $("[data-empty]").textContent = "مقدرناش نحمّل السلة. حدّث الصفحة.";
-  }
+  refresh = async (returned = false) => {
+    if (sending && !returned) return;
+    setSending(false);
+    try {
+      if (await load()) toast("عدّلنا السلة حسب المتاح دلوقتي");
+    } catch {
+      notice.textContent = "مقدرناش نحمّل السلة. حدّث الصفحة.";
+    }
+  };
+  refresh();
 }

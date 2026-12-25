@@ -17,6 +17,9 @@ admin.use(async (c, next) => {
 });
 admin.use(csrf());
 
+// admin.js asks this before sending a form, so an expired sign-in does not lose what was typed.
+admin.get("/ping", (c) => c.body(null, 204));
+
 const PAGE = 50;
 const MAX_IMAGE = 5 * 1024 * 1024;
 
@@ -42,8 +45,9 @@ admin.get("/", async (c) => {
     db.prepare(`SELECT * FROM orders ${known ? "WHERE status = ?" : ""} ORDER BY id DESC LIMIT ${PAGE + 1} OFFSET ?`)
       .bind(...(known ? [status] : []), (page - 1) * PAGE).all<Order>(),
     db.prepare("SELECT status, COUNT(*) n FROM orders GROUP BY status").all<{ status: Status; n: number }>(),
-    db.prepare(`SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status = 'delivered' THEN subtotal END), 0) sales
-                FROM orders WHERE created_at >= ? AND status NOT IN ('cancelled','returned')`).bind(cairoMonthStart()).first<{ n: number; sales: number }>(),
+    // While an order stays delivered, updated_at is the moment it was delivered and paid.
+    db.prepare(`SELECT COALESCE(SUM(created_at >= ?1 AND status NOT IN ('cancelled','returned')), 0) n,
+                       COALESCE(SUM(CASE WHEN status = 'delivered' AND updated_at >= ?1 THEN subtotal END), 0) sales FROM orders`).bind(cairoMonthStart()).first<{ n: number; sales: number }>(),
     db.prepare("SELECT id, name, stock FROM products WHERE active = 1 AND stock <= 3 ORDER BY stock").all<Product>(),
   ]);
   const n = (s: Status) => counts.results.find((r) => r.status === s)?.n ?? 0;
@@ -128,17 +132,21 @@ ${results.map((p) => html`<tr><td><a href="/admin/products/${p.id}">${p.name}</a
 
 const blank: Product = { id: 0, slug: "", name: "", scent: "", description: "", weight_g: null, burn_hours: null, price: 0, stock: 0, color: "#e8c56b", image_key: null, active: 1, is_sample: 0 };
 
-const productForm = (p: Product, error = "") => adminPage(p.id ? p.name : "شمعة جديدة", "products", html`<p><a href="/admin/products">كل الشموع</a></p>
+type Raw = { price: string; stock: string; weight_g: string; burn_hours: string };
+const rawOf = (p: Product): Raw => ({ price: String(p.price || ""), stock: "0", weight_g: String(p.weight_g ?? ""), burn_hours: String(p.burn_hours ?? "") });
+
+const productForm = (p: Product, error = "", raw = rawOf(p)) => adminPage(p.id ? p.name : "شمعة جديدة", "products", html`<p><a href="/admin/products">كل الشموع</a></p>
 <h1>${p.id ? p.name : "شمعة جديدة"}</h1>${error ? html`<p class="note" role="alert">${error}</p>` : ""}
 <form class="edit" method="post" enctype="multipart/form-data" action="/admin/products/${p.id || "new"}">
+<input type="hidden" name="token" value="${crypto.randomUUID()}">
 <div><label>اسم الشمعة<input name="name" required maxlength="60" value="${p.name}"></label>
 <label>وصف قصير للريحة<input name="scent" maxlength="100" value="${p.scent}"></label>
 <label>الوصف<textarea name="description" rows="5" maxlength="2000">${p.description}</textarea></label>
-<div class="pair"><label>السعر بالجنيه<input name="price" inputmode="numeric" required value="${p.price || ""}"></label>
-<label>${p.id ? "ضيف للكمية (أو نقّص بالسالب)" : "الكمية"}<input name="stock" inputmode="text" dir="ltr" value="0"></label></div>
+<div class="pair"><label>السعر بالجنيه<input name="price" inputmode="numeric" required value="${raw.price}"></label>
+<label>${p.id ? "ضيف للكمية (أو نقّص بالسالب)" : "الكمية"}<input name="stock" inputmode="text" dir="ltr" value="${raw.stock}"></label></div>
 ${p.id ? html`<p class="hint">المتاح دلوقتي: ${p.stock}</p>` : ""}
-<div class="pair"><label>الوزن بالجرام<input name="weight_g" inputmode="numeric" value="${p.weight_g ?? ""}"></label>
-<label>ساعات الاحتراق<input name="burn_hours" inputmode="numeric" value="${p.burn_hours ?? ""}"></label></div>
+<div class="pair"><label>الوزن بالجرام<input name="weight_g" inputmode="numeric" value="${raw.weight_g}"></label>
+<label>ساعات الاحتراق<input name="burn_hours" inputmode="numeric" value="${raw.burn_hours}"></label></div>
 <label class="check"><input type="checkbox" name="active" value="1" ${p.active ? "checked" : ""}> ظاهرة في الموقع</label>
 ${p.is_sample ? html`<label class="check"><input type="checkbox" name="is_sample" value="1" checked> بيانات تجريبية</label>` : ""}
 <button class="btn">احفظ</button></div>
@@ -168,16 +176,20 @@ async function saveProduct(c: C, old: Product) {
     price: price || 0, weight_g: weight || null, burn_hours: burn || null, color: /^#[0-9a-f]{6}$/i.test(color) ? color : old.color,
     active: f.get("active") ? 1 : 0, is_sample: f.get("is_sample") ? 1 : 0,
   };
-  const bad = (m: string) => c.html(productForm(p, m), 400);
+  const file = f.get("image") as unknown;
+  const photo = file instanceof File && file.size > 0 ? file : null;
+  const raw: Raw = { price: text("price", 20), stock: text("stock", 20), weight_g: text("weight_g", 20), burn_hours: text("burn_hours", 20) };
+  const bad = (m: string) => c.html(productForm({ ...p, image_key: old.image_key }, photo ? `${m} واختار الصورة تاني.` : m, raw), 400);
+  const token = text("token", 36);
+  if (!/^[0-9a-f-]{36}$/.test(token)) return bad("حدّث الصفحة وجرّب تاني.");
   if (!p.name) return bad("اكتب اسم الشمعة.");
   if (!(price! > 0)) return bad("اكتب السعر رقم صحيح أكبر من صفر.");
   if ([weight, burn].some((n) => n !== null && !(n > 0))) return bad("الوزن وساعات الاحتراق لازم يكونوا أرقام أكبر من صفر.");
   if (Number.isNaN(delta) || old.stock + delta < 0) return bad("الكمية مش صحيحة.");
 
-  const file = f.get("image") as unknown;
-  if (file instanceof File && file.size > 0) {
-    if (file.size > MAX_IMAGE) return bad("الصورة أكبر من 5 ميجا.");
-    const bytes = new Uint8Array(await file.arrayBuffer());
+  if (photo) {
+    if (photo.size > MAX_IMAGE) return bad("الصورة أكبر من 5 ميجا.");
+    const bytes = new Uint8Array(await photo.arrayBuffer());
     const type = imageType(bytes);
     if (!type) return bad("الصورة لازم تكون JPG أو PNG أو WebP.");
     p.image_key = `products/${crypto.randomUUID().replaceAll("-", "")}`;
@@ -185,20 +197,28 @@ async function saveProduct(c: C, old: Product) {
   }
 
   const db = c.env.DB;
+  const once = [
+    db.prepare("DELETE FROM form_tokens WHERE at < ?").bind(Date.now() - 86_400_000),
+    db.prepare("INSERT INTO form_tokens (token, at) VALUES (?, ?)").bind(token, Date.now()),
+  ];
   const values = [p.name, p.scent, p.description, p.weight_g, p.burn_hours, p.price, p.color, p.image_key, p.active, p.is_sample];
+  let save: D1PreparedStatement;
   if (old.id) {
-    try {
-      // Stock is changed by a difference, so an order that arrives while this form is open is not lost.
-      await db.prepare(`UPDATE products SET name=?, scent=?, description=?, weight_g=?, burn_hours=?, price=?, color=?, image_key=?, active=?, is_sample=?, stock = stock + ? WHERE id = ?`)
-        .bind(...values, delta, old.id).run();
-    } catch (err) {
-      if (String(err).includes("CHECK constraint failed")) return bad("الكمية مش صحيحة.");
-      throw err;
-    }
+    // Stock is changed by a difference, so an order that arrives while this form is open is not lost.
+    save = db.prepare(`UPDATE products SET name=?, scent=?, description=?, weight_g=?, burn_hours=?, price=?, color=?, image_key=?, active=?, is_sample=?, stock = stock + ? WHERE id = ?`)
+      .bind(...values, delta, old.id);
   } else {
     const slug = `${p.name.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "")}-${crypto.randomUUID().slice(0, 4)}`;
-    await db.prepare(`INSERT INTO products (name,scent,description,weight_g,burn_hours,price,color,image_key,active,is_sample,stock,slug,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .bind(...values, delta, slug, Date.now()).run();
+    save = db.prepare(`INSERT INTO products (name,scent,description,weight_g,burn_hours,price,color,image_key,active,is_sample,stock,slug,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .bind(...values, delta, slug, Date.now());
+  }
+  try {
+    await db.batch([...once, save]);
+  } catch (err) {
+    if (p.image_key && p.image_key !== old.image_key) await c.env.MEDIA.delete(p.image_key);
+    if (String(err).includes("form_tokens.token")) return c.redirect("/admin/products", 303); // the first press already saved it
+    if (String(err).includes("CHECK constraint failed")) return bad("الكمية مش صحيحة.");
+    throw err;
   }
   if (old.image_key && old.image_key !== p.image_key) await c.env.MEDIA.delete(old.image_key);
   return c.redirect("/admin/products", 303);
@@ -210,18 +230,27 @@ admin.post("/products/:id{[0-9]+}", async (c) => {
   return old ? saveProduct(c, old) : c.notFound();
 });
 
+type FeeRow = { governorate: string; value: string; wrong?: boolean };
+const shippingForm = (rows: FeeRow[], saved = false) => {
+  const wrong = rows.filter((r) => r.wrong).map((r) => r.governorate);
+  return adminPage("الشحن", "shipping", html`<h1>أسعار الشحن</h1><p>سيب الخانة فاضية لو مش بتوصّل للمحافظة. اكتب 0 لو الشحن مجاني.</p>
+${saved ? html`<p class="note" role="status">الأسعار اتحفظت.</p>` : ""}${wrong.length ? html`<p class="note" role="alert">السعر لازم يكون رقم صحيح من غير كسور. راجع: ${wrong.join("، ")}. لسه مفيش حاجة اتحفظت.</p>` : ""}
+<form method="post" class="rates">${rows.map((r) => html`<label>${r.governorate}<input name="${r.governorate}" inputmode="numeric" value="${r.value}" aria-invalid="${String(!!r.wrong)}"></label>`)}
+<button class="btn">احفظ الأسعار</button></form>`);
+};
+
 admin.get("/shipping", async (c) => {
   const { results } = await c.env.DB.prepare("SELECT * FROM shipping_rates ORDER BY sort").all<Rate>();
-  return c.html(adminPage("الشحن", "shipping", html`<h1>أسعار الشحن</h1><p>سيب الخانة فاضية لو مش بتوصّل للمحافظة. اكتب 0 لو الشحن مجاني.</p>
-${c.req.query("saved") ? html`<p class="note" role="status">الأسعار اتحفظت.</p>` : ""}${c.req.query("bad") ? html`<p class="note" role="alert">فيه سعر مش صحيح. مفيش حاجة اتغيّرت.</p>` : ""}
-<form method="post" class="rates">${results.map((r) => html`<label>${r.governorate}<input name="${r.governorate}" inputmode="numeric" value="${r.fee ?? ""}"></label>`)}
-<button class="btn">احفظ الأسعار</button></form>`));
+  return c.html(shippingForm(results.map((r) => ({ governorate: r.governorate, value: String(r.fee ?? "") })), !!c.req.query("saved")));
 });
 admin.post("/shipping", async (c) => {
   const f = await c.req.formData();
-  const { results } = await c.env.DB.prepare("SELECT * FROM shipping_rates").all<Rate>();
+  const { results } = await c.env.DB.prepare("SELECT * FROM shipping_rates ORDER BY sort").all<Rate>();
   const fees = results.map((r) => [whole(f.get(r.governorate)), r.governorate] as const);
-  if (fees.some(([fee]) => fee !== null && !(fee >= 0))) return c.redirect("/admin/shipping?bad=1", 303);
+  const isWrong = (fee: number | null) => fee !== null && !(fee >= 0);
+  if (fees.some(([fee]) => isWrong(fee))) {
+    return c.html(shippingForm(fees.map(([fee, governorate]) => ({ governorate, value: String(f.get(governorate) ?? "").slice(0, 20), wrong: isWrong(fee) }))), 400);
+  }
   await c.env.DB.batch(fees.map((v) => c.env.DB.prepare("UPDATE shipping_rates SET fee = ? WHERE governorate = ?").bind(...v)));
   return c.redirect("/admin/shipping?saved=1", 303);
 });

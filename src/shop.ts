@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { html, raw } from "hono/html";
 import { createOrder, parseOrder } from "./orders.ts";
-import { notifyOwner, passesBotCheck, sha256 } from "./services.ts";
+import { ipBucket, notifyOwner, passesBotCheck, sha256 } from "./services.ts";
 import type { Env, Order, OrderItem, Product, Rate } from "./types.ts";
 import { BRAND, money, picture, shopPage, wordmark } from "./ui.ts";
 
@@ -13,8 +13,8 @@ const activeProducts = async (db: D1Database) =>
 const isDemo = (ps: Product[]) => ps.some((p) => p.is_sample);
 
 const addButton = (p: Product) => p.stock > 0
-  ? html`<button class="btn" type="button" data-add="${p.id}" data-name="${p.name}">أضف للسلة</button>`
-  : html`<button class="btn" type="button" disabled>خلصت</button>`;
+  ? html`<button class="btn" type="button" data-add="${p.id}" data-name="${p.name}" aria-label="أضف للسلة: ${p.name}">أضف للسلة</button>`
+  : html`<button class="btn" type="button" disabled aria-label="خلصت: ${p.name}">خلصت</button>`;
 
 shop.get("/", async (c) => {
   const ps = await activeProducts(c.env.DB);
@@ -53,6 +53,7 @@ shop.get("/cart", async (c) => {
   const siteKey = c.env.TURNSTILE_SITE_KEY;
   return c.html(shopPage("السلة", html`<div class="wrap checkout"><h1>السلة</h1>
 <noscript><p>الطلب محتاج JavaScript. فعّلها في المتصفح وحدّث الصفحة.</p></noscript>
+<p class="error" role="alert" data-notice></p>
 <p data-empty hidden>السلة فاضية. <a href="/#candles">اختار شمعة</a></p>
 <div class="cols" data-filled hidden><section aria-label="الشموع المختارة"><ul class="lines" data-lines></ul>
 <dl class="sum"><div><dt>الشموع</dt><dd data-subtotal></dd></div><div><dt>الشحن</dt><dd data-shipping></dd></div>
@@ -74,8 +75,11 @@ ${siteKey ? html`<div class="cf-turnstile" data-sitekey="${siteKey}" data-langua
 });
 
 shop.get("/api/catalog", async (c) => {
-  const ps = await activeProducts(c.env.DB);
-  return c.json(ps.map(({ id, slug, name, price, stock, color }) => ({ id, slug, name, price, stock, color })), 200, { "cache-control": "no-store" });
+  const [ps, rates] = await Promise.all([
+    activeProducts(c.env.DB),
+    c.env.DB.prepare("SELECT governorate, fee FROM shipping_rates WHERE fee IS NOT NULL ORDER BY sort").all<Rate>(),
+  ]);
+  return c.json({ products: ps.map(({ id, name, price, stock }) => ({ id, name, price, stock })), rates: rates.results }, 200, { "cache-control": "no-store" });
 });
 
 shop.post("/api/orders", async (c) => {
@@ -91,9 +95,9 @@ shop.post("/api/orders", async (c) => {
   const ip = c.req.header("cf-connecting-ip") ?? "local";
   if (!(await passesBotCheck(c.env, body.turnstile, ip))) return c.json({ message: "مقدرناش نتأكد إنك مش روبوت. حدّث الصفحة وجرّب تاني." }, 400);
 
-  const result = await createOrder(c.env.DB, input, await sha256(ip));
-  if (!result.ok) return c.json({ message: result.message }, result.status);
-  if (!result.duplicate) c.executionCtx.waitUntil(notifyOwner(c.env, result, new URL(c.req.url).origin));
+  const result = await createOrder(c.env.DB, input, await sha256(ipBucket(ip)));
+  if (!result.ok) return c.json({ message: result.message, url: result.url }, result.status);
+  c.executionCtx.waitUntil(notifyOwner(c.env, result.id, new URL(c.req.url).origin));
   return c.json({ id: result.id, url: `/thanks/${result.key}` }, 201);
 });
 
@@ -102,7 +106,6 @@ shop.get("/thanks/:key", async (c) => {
   if (!o) return c.notFound();
   const { results: items } = await c.env.DB.prepare("SELECT * FROM order_items WHERE order_id = ?").bind(o.id).all<OrderItem>();
   c.header("cache-control", "no-store");
-  c.header("referrer-policy", "no-referrer");
   return c.html(shopPage("طلبك وصل", html`<div class="wrap narrow"><h1>طلبك وصلنا</h1>
 <p class="lead">رقم الطلب <b dir="ltr">#${o.id}</b></p>
 <p>هنكلمك على الموبايل نأكد الطلب، وبعدها نشحنه. احتفظ برقم الطلب.</p>
