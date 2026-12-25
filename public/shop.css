@@ -14,8 +14,8 @@ a{color:inherit;text-underline-offset:.35em;text-decoration-thickness:1px}p{marg
 :focus-visible{outline:2px solid var(--smoke);outline-offset:4px}
 .skip{position:absolute;inset-inline-start:-999px}.skip:focus{inset:8px 8px auto auto;z-index:9;background:var(--smoke);color:var(--coal);padding:8px 16px}
 .demo{background:var(--lift);color:var(--ash);text-align:center;padding:6px 16px;font-size:.875rem}
-.wordmark{display:block;font-family:"Reem Kufi",Tahoma,sans-serif;font-size:2.2rem;line-height:1.2}
-.top{display:flex;justify-content:space-between;align-items:center;padding:14px var(--gap)}.top a{text-decoration:none}
+.wordmark{display:block;width:auto;height:68px}
+.top{display:flex;justify-content:space-between;align-items:center;padding:10px var(--gap)}.top a{text-decoration:none}
 .top nav{display:flex;gap:clamp(12px,3vw,36px)}.top nav a{padding:8px 0}.top nav a:hover{text-decoration:underline}
 .cart-link b{display:inline-grid;place-items:center;min-width:1.6em;height:1.6em;border-radius:1em;background:var(--ember);color:var(--coal);font-size:.8rem;font-weight:600}
 .hero{display:grid;grid-template-columns:1fr 1fr;align-items:end;overflow:hidden;background:radial-gradient(circle at 26% 72%,#333a39,var(--coal) 58%)}
@@ -49,7 +49,7 @@ input[dir=ltr]{text-align:right}select{height:50px}textarea{resize:vertical}::pl
 .prose{display:grid;gap:16px}.prose h2{margin-top:16px}.prose ul{display:grid;gap:10px;list-style:disc;padding-inline-start:1.3em}
 .narrow .lead,.narrow .price{margin:12px 0}.narrow .btn{margin-top:16px}
 footer{border-top:1px solid var(--line);color:var(--ash);display:flex;flex-wrap:wrap;justify-content:space-between;align-items:end;gap:24px;padding:40px var(--gap)}
-footer .wordmark{color:var(--smoke);margin-bottom:8px}footer nav{display:flex;flex-wrap:wrap;gap:8px 24px}footer nav a{padding:8px 0}
+footer .wordmark{height:80px;margin-bottom:12px}footer nav{display:flex;flex-wrap:wrap;gap:8px 24px}footer nav a{padding:8px 0}
 .toast{position:fixed;inset:auto 16px 20px;margin:auto;width:fit-content;max-width:calc(100% - 32px);background:var(--smoke);color:var(--coal);font-weight:400;padding:10px 24px;opacity:0;pointer-events:none;transform:translateY(12px);transition:.2s}
 .toast.on{opacity:1;transform:none}
 @media(max-width:760px){.hero,.product,.cols{grid-template-columns:1fr}.hero{background:radial-gradient(circle at 50% 78%,#333a39,var(--coal) 60%)}.hero .copy{padding:32px var(--gap) 0}.hero .art{height:auto;min-height:0;margin-top:-72px;pointer-events:none}.grid{grid-template-columns:1fr 1fr;margin-inline:calc(var(--gap)*-1)}.card{padding:16px 14px 24px}.row{flex-direction:column;align-items:flex-start;gap:0}.card .btn{padding:12px 8px}.top nav{font-size:.9rem}}

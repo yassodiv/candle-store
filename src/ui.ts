@@ -3,7 +3,7 @@ import type { Product, Status } from "./types.ts";
 
 export const BRAND = "أثر";
 
-export const wordmark = () => html`<span class="wordmark">${BRAND}</span>`;
+export const wordmark = () => html`<img class="wordmark" src="/logo.svg" alt="${BRAND}" width="1276" height="1630">`;
 
 /** A candle that has just been put out, in a 300x380 box. `tint` is any CSS colour. */
 function vessel(id: string, tint: string, label: string) {
@@ -16,7 +16,9 @@ function vessel(id: string, tint: string, label: string) {
 <ellipse cx="150" cy="112" rx="100" ry="24" fill="#6c7271"/><ellipse cx="150" cy="113" rx="94" ry="20.5" fill="url(#${id}i)"/>
 <path d="M57 120a94 20.5 0 0 0 186 0a94 18 0 0 0-186 0Z" fill="url(#${id}w)"/>
 <path d="M150 124c0-9-1-15 1-23" stroke="#1d1613" stroke-width="2.6" fill="none" stroke-linecap="round"/><circle cx="151" cy="100" r="2.4" fill="#ff7a3d"/>
-<text x="150" y="250" text-anchor="middle" font-family="Reem Kufi" font-size="${label.length > 8 ? 26 : 36}" fill="#e4e8e5">${label}</text>`;
+${label === BRAND
+    ? html`<image href="/label.svg" x="90" y="164" width="120" height="150"/>`
+    : html`<text x="150" y="250" text-anchor="middle" font-family="Reem Kufi" font-size="${label.length > 8 ? 26 : 36}" fill="#e4e8e5">${label}</text>`}`;
 }
 
 export const heroArt = () => html`<svg class="art" viewBox="0 0 640 1000" aria-hidden="true">
@@ -47,6 +49,7 @@ const head = (title: string, css: string) => html`<meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title}</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="stylesheet" href="/${css}.css">`;
 
 export const shopPage = (title: string, main: Html, opts: { demo?: boolean; script?: Html } = {}) => html`<!doctype html>

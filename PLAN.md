@@ -108,9 +108,10 @@
    - 2026-12-26: صاحب المشروع رفض الدايرة السادة ورا اللوجو، وعايز خلفية معبرة عن البراند. اترسم 3 في `design/logo/v2/backgrounds/`: دخان (الترشيح)، شمع سايح، وهج. **اختار شمع سايح.**
 3. [x] النسخ النهائية SVG وPNG: كامل، أيقونة، لون واحد، على غامق وعلى فاتح. (في `brand/` و`brand/png/`)
 4. [x] دليل هوية: الألوان والخطوط والاستخدام الصح والغلط، وشكل تقريبي للستيكر. (`brand/guide.html` و`brand/guide.pdf`)
-5. [ ] تركيب اللوجو في الموقع والداشبورد (`src/ui.ts`, `public/favicon.svg`, `public/shop.css`, `public/admin.css`)، بعد موافقة صاحب المشروع.
+5. [x] تركيب اللوجو في الموقع والداشبورد (`src/ui.ts`, `public/favicon.svg`, `public/shop.css`, `public/admin.css`). الشمعة في الرئيسية بقى عليها ستيكر بقعة الشمع. اتجرب على الكمبيوتر والموبايل، والـ 25 اختبار ناجحين (2026-12-26).
 
 **ملاحظة:** `design/` متستثني من git. النسخ النهائية تتحط في مكان بيترفع.
 
 **إعادة البناء:** `brand/source/build.py` ثم `brand/source/guide.py` (محتاجين Python ومعاه fonttools وskia-pathops وpillow، وMicrosoft Edge).
-**الجاي في الهوية:** خطوة 5، تركيب اللوجو في الموقع. ولسه: عينة طباعة، والتأكد إن اسم أثر مش مسجل.
+**لو اللوجو اتغير:** `public/logo.svg` و`label.svg` و`favicon.svg` نسخ من `brand/logo-on-dark.svg` و`label-wax.svg` و`icon.svg`، و`apple-touch-icon.png` من `brand/png/profile-1080.png`.
+**لسه في الهوية:** عينة طباعة، والتأكد إن اسم أثر مش مسجل.
