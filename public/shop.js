@@ -4,7 +4,7 @@ const forget = (k) => { try { localStorage.removeItem(k); } catch {} };
 const $ = (s) => document.querySelector(s);
 const money = (n) => `${n.toLocaleString("en-US")} جنيه`;
 const MAX = 20;
-let cart = read("wanas-cart", {});
+let cart = read("athr-cart", {});
 
 function showCount() {
   const n = Object.values(cart).reduce((a, b) => a + b, 0);
@@ -24,17 +24,17 @@ function toast(text) {
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-add]");
   if (!b) return;
-  cart = read("wanas-cart", {});
+  cart = read("athr-cart", {});
   cart[b.dataset.add] = Math.min((cart[b.dataset.add] ?? 0) + 1, MAX);
-  toast(write("wanas-cart", cart) ? `${b.dataset.name} اتضافت للسلة` : "المتصفح مانع حفظ السلة. جرّب من غير وضع التصفح الخاص.");
+  toast(write("athr-cart", cart) ? `${b.dataset.name} اتضافت للسلة` : "المتصفح مانع حفظ السلة. جرّب من غير وضع التصفح الخاص.");
   showCount();
 });
 
 const form = $("[data-order]");
 // The cart can change in another tab, or while this page sits behind the back button.
-let refresh = () => { cart = read("wanas-cart", {}); showCount(); };
+let refresh = () => { cart = read("athr-cart", {}); showCount(); };
 addEventListener("pageshow", (e) => { if (e.persisted) refresh(true); });
-addEventListener("storage", (e) => { if (e.key === "wanas-cart" || e.key === null) refresh(); });
+addEventListener("storage", (e) => { if (e.key === "athr-cart" || e.key === null) refresh(); });
 showCount();
 if (form) checkout();
 
@@ -53,14 +53,14 @@ function checkout() {
     if (!res.ok) throw new Error();
     const data = await res.json();
     products = data.products;
-    cart = read("wanas-cart", {});
+    cart = read("athr-cart", {});
     let changed = false;
     for (const id of Object.keys(cart)) {
       const p = products.find((x) => String(x.id) === id);
       const max = p ? Math.min(p.stock, MAX) : 0;
       if (!(cart[id] <= max)) { changed = true; max ? (cart[id] = max) : delete cart[id]; }
     }
-    if (changed) write("wanas-cart", cart);
+    if (changed) write("athr-cart", cart);
 
     const chosen = form.governorate.value;
     form.governorate.replaceChildren(new Option("اختار", ""), ...data.rates.map((r) => {
@@ -86,10 +86,10 @@ function checkout() {
   }
 
   function change(p, step) {
-    cart = read("wanas-cart", {});
+    cart = read("athr-cart", {});
     const next = Math.min((cart[p.id] ?? 0) + step, p.stock, MAX);
     next > 0 ? (cart[p.id] = next) : delete cart[p.id];
-    write("wanas-cart", cart);
+    write("athr-cart", cart);
     draw();
     toast(next > 0 ? `${p.name}: ${next}` : `${p.name} اتشالت من السلة`);
     // The list was rebuilt, so put keyboard focus back on the nearest useful control.
@@ -142,10 +142,10 @@ function checkout() {
     if (token === null) return showError("التأكد إنك مش روبوت لسه ماخلصش. لو ظهر مربع فوق الزرار دوس عليه، وجرّب تاني.");
     setSending(true, "بنسجّل طلبك...");
     // The same key is reused until the order is confirmed, so a retry never makes a second order.
-    let key = read("wanas-key", null);
+    let key = read("athr-key", null);
     if (!key) {
       key = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
-      write("wanas-key", key);
+      write("athr-key", key);
     }
     const f = new FormData(form);
     const { subtotal, fee } = totals();
@@ -161,13 +161,13 @@ function checkout() {
       });
       const data = await res.json();
       if (res.ok) {
-        forget("wanas-key");
+        forget("athr-key");
         cart = {};
-        write("wanas-cart", cart);
+        write("athr-cart", cart);
         location.replace(data.url);
         return true;
       }
-      if (data.url) forget("wanas-key"); // that key belongs to an order that is already saved
+      if (data.url) forget("athr-key"); // that key belongs to an order that is already saved
       if (res.status === 409) await load();
       showError(data.message, data.url);
     } catch {
@@ -181,7 +181,7 @@ function checkout() {
     e.preventDefault();
     if (sending) return;
     error.textContent = notice.textContent = "";
-    if (JSON.stringify(read("wanas-cart", {})) !== JSON.stringify(cart)) {
+    if (JSON.stringify(read("athr-cart", {})) !== JSON.stringify(cart)) {
       await refresh();
       return showError("السلة اتغيّرت في صفحة تانية. راجعها وأكّد.");
     }

@@ -1,14 +1,14 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "wanas-store",
+  "name": "athr-store",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "assets": { "directory": "./public", "binding": "ASSETS" },
   // database_id is a placeholder until the live database is created
   "d1_databases": [
-    { "binding": "DB", "database_name": "wanas", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }
+    { "binding": "DB", "database_name": "athr", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }
   ],
-  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "wanas-media" }],
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "athr-media" }],
   // 01:00 UTC: daily backup to R2. Every 15 minutes: resend order alerts that failed.
   "triggers": { "crons": ["0 1 * * *", "*/15 * * * *"] },
   // Only the shop's own domain is public. Before going live add:

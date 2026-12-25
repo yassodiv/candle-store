@@ -3,7 +3,7 @@ import { html, raw } from "hono/html";
 import { createOrder, parseOrder } from "./orders.ts";
 import { ipBucket, notifyOwner, passesBotCheck, sha256 } from "./services.ts";
 import type { Env, Order, OrderItem, Product, Rate } from "./types.ts";
-import { BRAND, money, picture, shopPage, wordmark } from "./ui.ts";
+import { BRAND, heroArt, money, picture, shopPage } from "./ui.ts";
 
 export const shop = new Hono<{ Bindings: Env }>();
 
@@ -19,9 +19,9 @@ const addButton = (p: Product) => p.stock > 0
 shop.get("/", async (c) => {
   const ps = await activeProducts(c.env.DB);
   return c.html(shopPage(BRAND, html`
-<section class="hero"><h1>${wordmark()}</h1>
-<div><p class="lead">شمعة تونّس قعدتك.</p><p>شموع معطرة معمولة بالإيد في مصر. اطلب من هنا وادفع لما توصلك.</p>
-<a class="btn light" href="#candles">شوف الشموع</a></div></section>
+<section class="hero"><div class="copy"><h1>الشمعة تنطفي،<br>والأثر يفضل.</h1>
+<p>شموع معطرة معمولة بالإيد في مصر. اطلب من هنا وادفع لما توصلك.</p>
+<a class="btn" href="#candles">شوف الشموع</a></div>${heroArt()}</section>
 <section class="wrap" id="candles"><h2>الشموع</h2>
 ${ps.length ? html`<ul class="grid">${ps.map((p) => html`<li class="card" style="--c:${p.color}">
 <a class="pic" href="/candles/${p.slug}">${picture(p)}</a>
@@ -115,7 +115,7 @@ shop.get("/thanks/:key", async (c) => {
 });
 
 const pages: Record<string, [string, string]> = {
-  about: ["عن ونس", `<p class="lead">ونس يعني حد جنبك.</p>
+  about: ["عن أثر", `<p class="lead">الأثر هو اللي بيفضل بعد ما الشمعة تنطفي: ريحة في المكان، وقعدة تفتكرها.</p>
 <p>كل شمعة هنا بتتصب وبتتجهز بالإيد في مصر، بكميات صغيرة.</p>
 <p>بتختار شمعتك وتكتب عنوانك، وإحنا بنكلمك نأكد الطلب ونشحنه لك. وبتدفع لما توصلك.</p>`],
   shipping: ["الشحن والاسترجاع", `<h2>الشحن</h2><p>سعر الشحن حسب المحافظة، وبيظهر لك قبل ما تأكد الطلب. بنكلمك الأول نأكد، وبعدها نشحن.</p>

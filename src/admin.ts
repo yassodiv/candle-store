@@ -76,7 +76,7 @@ admin.get("/orders/:id{[0-9]+}", async (c) => {
     c.env.DB.prepare("SELECT * FROM order_items WHERE order_id = ?").bind(id).all<OrderItem>(),
   ]);
   if (!o) return c.notFound();
-  const hello = encodeURIComponent(`أهلًا ${o.name}، معاك ونس. بنأكد طلبك رقم ${o.id} بإجمالي ${o.total} جنيه، الدفع عند الاستلام. نأكده؟`);
+  const hello = encodeURIComponent(`أهلًا ${o.name}، معاك أثر. بنأكد طلبك رقم ${o.id} بإجمالي ${o.total} جنيه، الدفع عند الاستلام. نأكده؟`);
   return c.html(adminPage(`طلب #${o.id}`, "orders", html`<p><a href="/admin">كل الطلبات</a></p>
 <div class="title"><h1>طلب #${o.id}</h1>${badge(o.status)}</div>
 ${c.req.query("stale") ? html`<p class="note" role="alert">حالة الطلب كانت اتغيّرت قبل كده. دي آخر حالة.</p>` : ""}
@@ -119,7 +119,7 @@ admin.get("/orders.csv", async (c) => {
   const rows = results.map((o) => [o.id, STATUS[o.status], cairoTime(o.created_at), o.name, o.phone, o.governorate, o.address, o.lines, o.subtotal, o.shipping, o.total, o.notes]);
   const csv = [["رقم الطلب", "الحالة", "الوقت", "الاسم", "الموبايل", "المحافظة", "العنوان", "الشموع", "سعر الشموع", "الشحن", "الإجمالي", "ملاحظات"], ...rows]
     .map((r) => r.map((v, i) => (i === 4 ? phoneCell(v) : csvCell(v))).join(",")).join("\r\n");
-  return c.body(`\ufeff${csv}`, 200, { "content-type": "text/csv; charset=utf-8", "content-disposition": 'attachment; filename="wanas-orders.csv"' });
+  return c.body(`\ufeff${csv}`, 200, { "content-type": "text/csv; charset=utf-8", "content-disposition": 'attachment; filename="athr-orders.csv"' });
 });
 
 admin.get("/products", async (c) => {
@@ -152,7 +152,7 @@ ${p.is_sample ? html`<label class="check"><input type="checkbox" name="is_sample
 <button class="btn">احفظ</button></div>
 <div><div class="pic" style="--c:${p.color}">${picture(p)}</div>
 <label>الصورة (JPG أو PNG أو WebP، لحد 5 ميجا)<input type="file" name="image" accept="image/jpeg,image/png,image/webp"></label>
-<label>لون الخلفية<input type="color" name="color" value="${p.color}"></label></div></form>`);
+<label>لون البرطمان في الرسم (لحد ما تضيف صورة)<input type="color" name="color" value="${p.color}"></label></div></form>`);
 
 admin.get("/products/new", (c) => c.html(productForm(blank)));
 admin.get("/products/:id{[0-9]+}", async (c) => {
