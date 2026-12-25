@@ -1,0 +1,12 @@
+node_modules/
+.wrangler/
+dist/
+.dev.vars*
+!.dev.vars.example
+.env*
+*.log
+*.pem
+*.key
+backups/
+exports/
+.claude/

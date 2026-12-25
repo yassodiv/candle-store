@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "wanas-store",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./public", "binding": "ASSETS" },
+  // database_id is a placeholder until the live database is created
+  "d1_databases": [
+    { "binding": "DB", "database_name": "wanas", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }
+  ],
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "wanas-media" }],
+  // Daily backup of the database to R2 at 01:00 UTC
+  "triggers": { "crons": ["0 1 * * *"] },
+  "observability": { "enabled": true }
+}

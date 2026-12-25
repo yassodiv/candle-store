@@ -1,0 +1,11 @@
+# Copy to .dev.vars for local work. DEV_MODE must never be set on the live site:
+# it opens the dashboard on localhost and skips the bot check.
+DEV_MODE=1
+
+# Live site values, set with: npx wrangler secret put NAME
+# ACCESS_TEAM_DOMAIN=your-team.cloudflareaccess.com
+# ACCESS_AUD=
+# TURNSTILE_SITE_KEY=
+# TURNSTILE_SECRET=
+# TELEGRAM_BOT_TOKEN=
+# TELEGRAM_CHAT_ID=

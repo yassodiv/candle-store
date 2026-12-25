@@ -1,0 +1,151 @@
+import type { Order, Product, Rate, Status } from "./types.ts";
+
+const HOUR = 3_600_000;
+const MAX_PER_PHONE = 5;
+// High on purpose: many customers share one address on Egyptian mobile networks.
+const MAX_PER_IP = 30;
+const MAX_QTY = 20;
+
+export type OrderInput = {
+  key: string; name: string; phone: string; governorate: string; address: string; notes: string;
+  items: { id: number; qty: number }[]; expectedTotal: number;
+};
+export type Fail = { ok: false; status: 400 | 409 | 429; message: string };
+export type Created = { ok: true; id: number; key: string; total: number; duplicate: boolean };
+
+const fail = (status: Fail["status"], message: string): Fail => ({ ok: false, status, message });
+
+export function westernDigits(s: string): string {
+  return s
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x6f0));
+}
+
+/** Returns an 11 digit Egyptian mobile number, or null. */
+export function normalizePhone(raw: string): string | null {
+  const digits = westernDigits(raw).replace(/\D/g, "").replace(/^(?:00)?20(?=1)/, "0");
+  return /^01[0125]\d{8}$/.test(digits) ? digits : null;
+}
+
+export function parseOrder(body: unknown): OrderInput | Fail {
+  if (typeof body !== "object" || body === null) return fail(400, "الطلب مش مكتمل.");
+  const b = body as Record<string, unknown>;
+  const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+
+  const key = text(b.key);
+  if (!/^[0-9a-f]{32}$/.test(key)) return fail(400, "حدّث الصفحة وجرّب تاني.");
+  const name = text(b.name);
+  if (name.length < 2 || name.length > 80) return fail(400, "اكتب اسمك.");
+  const phone = normalizePhone(text(b.phone));
+  if (!phone) return fail(400, "اكتب رقم موبايل مصري صحيح من 11 رقم.");
+  const governorate = text(b.governorate);
+  if (!governorate) return fail(400, "اختار المحافظة.");
+  const address = text(b.address);
+  if (address.length < 10 || address.length > 400) return fail(400, "اكتب العنوان بالتفصيل: المنطقة والشارع ورقم العمارة.");
+  const notes = text(b.notes);
+  if (notes.length > 400) return fail(400, "الملاحظات طويلة. اختصرها شوية.");
+
+  if (!Array.isArray(b.items) || b.items.length === 0) return fail(400, "السلة فاضية.");
+  if (b.items.length > 30) return fail(400, "الأصناف كتير في طلب واحد.");
+  const qtyById = new Map<number, number>();
+  for (const raw of b.items) {
+    const { id, qty } = (raw ?? {}) as { id?: unknown; qty?: unknown };
+    if (!Number.isInteger(id) || !Number.isInteger(qty) || (qty as number) < 1) return fail(400, "فيه صنف غلط في السلة.");
+    qtyById.set(id as number, (qtyById.get(id as number) ?? 0) + (qty as number));
+  }
+  for (const qty of qtyById.values()) if (qty > MAX_QTY) return fail(400, `أقصى كمية من الصنف الواحد ${MAX_QTY}.`);
+
+  return {
+    key, name, phone, governorate, address, notes,
+    items: [...qtyById].map(([id, qty]) => ({ id, qty })),
+    expectedTotal: Number(b.expectedTotal),
+  };
+}
+
+const findByKey = (db: D1Database, key: string) =>
+  db.prepare("SELECT * FROM orders WHERE key = ?").bind(key).first<Order>();
+
+const asCreated = (o: Order, duplicate: boolean): Created => ({ ok: true, id: o.id, key: o.key, total: o.total, duplicate });
+
+export async function createOrder(db: D1Database, input: OrderInput, ipHash: string, now = Date.now()): Promise<Created | Fail> {
+  const existing = await findByKey(db, input.key);
+  if (existing) return asCreated(existing, true);
+
+  const [byPhone, byIp] = await Promise.all([
+    db.prepare("SELECT COUNT(*) n FROM orders WHERE phone = ? AND created_at > ?").bind(input.phone, now - HOUR).first<{ n: number }>(),
+    db.prepare("SELECT COUNT(*) n FROM rate_hits WHERE bucket = ? AND at > ?").bind(ipHash, now - HOUR).first<{ n: number }>(),
+  ]);
+  if (byPhone!.n >= MAX_PER_PHONE || byIp!.n >= MAX_PER_IP) return fail(429, "وصلنا منك طلبات كتير. جرّب تاني بعد ساعة.");
+
+  const rate = await db.prepare("SELECT * FROM shipping_rates WHERE governorate = ?").bind(input.governorate).first<Rate>();
+  if (!rate || rate.fee === null) return fail(400, "لسه مش بنوصّل للمحافظة دي.");
+
+  const marks = input.items.map(() => "?").join(",");
+  const { results } = await db.prepare(`SELECT * FROM products WHERE active = 1 AND id IN (${marks})`)
+    .bind(...input.items.map((i) => i.id)).all<Product>();
+  const products = new Map(results.map((p) => [p.id, p]));
+
+  let subtotal = 0;
+  for (const { id, qty } of input.items) {
+    const p = products.get(id);
+    if (!p) return fail(409, "فيه شمعة في السلة مبقتش متاحة. راجع السلة.");
+    if (p.stock < qty) return fail(409, p.stock === 0 ? `"${p.name}" خلصت.` : `المتاح من "${p.name}" هو ${p.stock} بس.`);
+    subtotal += p.price * qty;
+  }
+  const total = subtotal + rate.fee;
+  // Never charge a total the customer did not see.
+  if (total !== input.expectedTotal) return fail(409, "السعر اتغيّر. راجع الإجمالي الجديد وأكّد تاني.");
+
+  // One transaction. Overselling breaks CHECK (stock >= 0), a double click breaks UNIQUE (key);
+  // either one rolls everything back.
+  try {
+    await db.batch([
+      db.prepare(`INSERT INTO orders (key,name,phone,governorate,address,notes,subtotal,shipping,total,created_at,updated_at)
+                  VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+        .bind(input.key, input.name, input.phone, input.governorate, input.address, input.notes, subtotal, rate.fee, total, now, now),
+      ...input.items.flatMap(({ id, qty }) => {
+        const p = products.get(id)!;
+        return [
+          db.prepare(`INSERT INTO order_items (order_id,product_id,name,unit_price,qty)
+                      SELECT id, ?, ?, ?, ? FROM orders WHERE key = ?`).bind(id, p.name, p.price, qty, input.key),
+          db.prepare("UPDATE products SET stock = stock - ? WHERE id = ?").bind(qty, id),
+        ];
+      }),
+      db.prepare("DELETE FROM rate_hits WHERE at < ?").bind(now - HOUR),
+      db.prepare("INSERT INTO rate_hits (bucket, at) VALUES (?, ?)").bind(ipHash, now),
+    ]);
+  } catch (err) {
+    const raced = await findByKey(db, input.key);
+    if (raced) return asCreated(raced, true);
+    if (String(err).includes("CHECK constraint failed")) return fail(409, "الكمية خلصت وإنت بتطلب. راجع السلة.");
+    throw err;
+  }
+  return asCreated((await findByKey(db, input.key))!, false);
+}
+
+export const NEXT: Record<Status, Status[]> = {
+  new: ["confirmed", "cancelled"],
+  confirmed: ["shipped", "cancelled"],
+  shipped: ["delivered", "returned"],
+  delivered: ["returned"],
+  cancelled: [],
+  returned: [],
+};
+
+/** Moves an order forward. Returns false if it is no longer in `from` or the move is not allowed. */
+export async function changeStatus(
+  db: D1Database, id: number, from: Status, to: Status, restockReturn: boolean, now = Date.now(),
+): Promise<boolean> {
+  if (!NEXT[from]?.includes(to)) return false;
+  const restock = to === "cancelled" || (to === "returned" && restockReturn);
+  const move = db.prepare("UPDATE orders SET status = ?, updated_at = ? WHERE id = ? AND status = ?").bind(to, now, id, from);
+  // The stock update checks `from` too, so two open tabs cannot restock the same order twice.
+  const steps = restock
+    ? [db.prepare(`UPDATE products
+          SET stock = stock + (SELECT qty FROM order_items WHERE order_id = ?1 AND product_id = products.id)
+          WHERE id IN (SELECT product_id FROM order_items WHERE order_id = ?1)
+            AND EXISTS (SELECT 1 FROM orders WHERE id = ?1 AND status = ?2)`).bind(id, from), move]
+    : [move];
+  const res = await db.batch(steps);
+  return res[res.length - 1]!.meta.changes === 1;
+}

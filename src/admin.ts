@@ -1,0 +1,227 @@
+import { Hono, type Context } from "hono";
+import { csrf } from "hono/csrf";
+import { html } from "hono/html";
+import { isOwner } from "./auth.ts";
+import { changeStatus, NEXT, westernDigits } from "./orders.ts";
+import { imageType } from "./services.ts";
+import type { Env, Order, OrderItem, Product, Rate, Status } from "./types.ts";
+import { adminPage, cairoTime, money, picture, STATUS } from "./ui.ts";
+
+type C = Context<{ Bindings: Env }>;
+export const admin = new Hono<{ Bindings: Env }>();
+
+admin.use(async (c, next) => {
+  c.header("cache-control", "no-store");
+  if (!(await isOwner(c.req.raw, c.env))) return c.text("غير مسموح.", 403);
+  await next();
+});
+admin.use(csrf());
+
+const PAGE = 50;
+const MAX_IMAGE = 5 * 1024 * 1024;
+
+/** Start of the current month in Cairo, as UTC milliseconds. */
+export function cairoMonthStart(now = Date.now()): number {
+  const parts = (ms: number) => Object.fromEntries(new Intl.DateTimeFormat("en-US", {
+    timeZone: "Africa/Cairo", hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric",
+  }).formatToParts(ms).map((p) => [p.type, Number(p.value)]));
+  const { year, month } = parts(now);
+  const guess = Date.UTC(year!, month! - 1, 1);
+  const there = parts(guess);
+  return guess - (Date.UTC(there.year!, there.month! - 1, there.day!, there.hour!, there.minute!) - guess);
+}
+
+const badge = (s: Status) => html`<span class="badge ${s}">${STATUS[s]}</span>`;
+
+admin.get("/", async (c) => {
+  const db = c.env.DB;
+  const status = (c.req.query("status") ?? "") as Status | "";
+  const known = status in STATUS;
+  const page = Math.max(1, Math.trunc(Number(c.req.query("page"))) || 1);
+  const [orders, counts, month, low] = await Promise.all([
+    db.prepare(`SELECT * FROM orders ${known ? "WHERE status = ?" : ""} ORDER BY id DESC LIMIT ${PAGE + 1} OFFSET ?`)
+      .bind(...(known ? [status] : []), (page - 1) * PAGE).all<Order>(),
+    db.prepare("SELECT status, COUNT(*) n FROM orders GROUP BY status").all<{ status: Status; n: number }>(),
+    db.prepare(`SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status = 'delivered' THEN subtotal END), 0) sales
+                FROM orders WHERE created_at >= ? AND status NOT IN ('cancelled','returned')`).bind(cairoMonthStart()).first<{ n: number; sales: number }>(),
+    db.prepare("SELECT id, name, stock FROM products WHERE active = 1 AND stock <= 3 ORDER BY stock").all<Product>(),
+  ]);
+  const n = (s: Status) => counts.results.find((r) => r.status === s)?.n ?? 0;
+  const rows = orders.results.slice(0, PAGE);
+  const link = (p: number) => `/admin?${new URLSearchParams({ ...(known ? { status } : {}), page: String(p) })}`;
+  return c.html(adminPage("الطلبات", "orders", html`<div class="title"><h1>الطلبات</h1><a class="btn quiet" href="/admin/orders.csv">نزّل الطلبات CSV</a></div>
+<dl class="stats"><div><dt>محتاجة تأكيد</dt><dd>${n("new")}</dd></div><div><dt>محتاجة شحن</dt><dd>${n("confirmed")}</dd></div>
+<div><dt>طلبات الشهر</dt><dd>${month!.n}</dd></div><div><dt>مبيعات اتسلمت الشهر ده، من غير الشحن</dt><dd>${money(month!.sales)}</dd></div></dl>
+${low.results.length ? html`<p class="note">قرّب يخلص: ${low.results.map((p, i) => html`${i ? "، " : ""}<a href="/admin/products/${p.id}">${p.name}</a> (${p.stock})`)}</p>` : ""}
+<nav class="filters" aria-label="حالة الطلب"><a href="/admin" aria-current="${String(!known)}">الكل</a>
+${(Object.keys(STATUS) as Status[]).map((s) => html`<a href="/admin?status=${s}" aria-current="${String(status === s)}">${STATUS[s]} ${n(s)}</a>`)}</nav>
+${rows.length ? html`<div class="scroll"><table><thead><tr><th>الطلب</th><th>العميل</th><th>المحافظة</th><th>الإجمالي</th><th>الحالة</th><th>الوقت</th></tr></thead><tbody>
+${rows.map((o) => html`<tr><td><a href="/admin/orders/${o.id}">#${o.id}</a></td><td>${o.name}</td><td>${o.governorate}</td><td>${money(o.total)}</td><td>${badge(o.status)}</td><td>${cairoTime(o.created_at)}</td></tr>`)}
+</tbody></table></div>` : html`<p>مفيش طلبات هنا لسه.</p>`}
+<p class="pager">${page > 1 ? html`<a href="${link(page - 1)}">الأحدث</a>` : ""} ${orders.results.length > PAGE ? html`<a href="${link(page + 1)}">الأقدم</a>` : ""}</p>`));
+});
+
+const ACTION: Partial<Record<Status, string>> = {
+  confirmed: "أكّد الطلب", shipped: "اتشحن", delivered: "اتسلم والفلوس وصلت", cancelled: "ألغي الطلب", returned: "سجّله مرتجع",
+};
+
+admin.get("/orders/:id{[0-9]+}", async (c) => {
+  const id = Number(c.req.param("id"));
+  const [o, items] = await Promise.all([
+    c.env.DB.prepare("SELECT * FROM orders WHERE id = ?").bind(id).first<Order>(),
+    c.env.DB.prepare("SELECT * FROM order_items WHERE order_id = ?").bind(id).all<OrderItem>(),
+  ]);
+  if (!o) return c.notFound();
+  const hello = encodeURIComponent(`أهلًا ${o.name}، معاك ونس. بنأكد طلبك رقم ${o.id} بإجمالي ${o.total} جنيه، الدفع عند الاستلام. نأكده؟`);
+  return c.html(adminPage(`طلب #${o.id}`, "orders", html`<p><a href="/admin">كل الطلبات</a></p>
+<div class="title"><h1>طلب #${o.id}</h1>${badge(o.status)}</div>
+${c.req.query("stale") ? html`<p class="note" role="alert">حالة الطلب كانت اتغيّرت قبل كده. دي آخر حالة.</p>` : ""}
+<div class="two"><section><h2>العميل</h2><dl class="facts"><div><dt>الاسم</dt><dd>${o.name}</dd></div><div><dt>الموبايل</dt><dd dir="ltr">${o.phone}</dd></div>
+<div><dt>المحافظة</dt><dd>${o.governorate}</dd></div><div><dt>العنوان</dt><dd>${o.address}</dd></div>
+${o.notes ? html`<div><dt>ملاحظات</dt><dd>${o.notes}</dd></div>` : ""}<div><dt>وقت الطلب</dt><dd>${cairoTime(o.created_at)}</dd></div></dl>
+<p class="actions"><a class="btn quiet" href="tel:${o.phone}">اتصل</a>
+<a class="btn quiet" href="https://wa.me/2${o.phone}?text=${hello}" target="_blank" rel="noopener noreferrer">واتساب</a></p></section>
+<section><h2>الشموع</h2><dl class="facts">${items.results.map((i) => html`<div><dt>${i.name} × ${i.qty}</dt><dd>${money(i.unit_price * i.qty)}</dd></div>`)}
+<div><dt>الشحن</dt><dd>${money(o.shipping)}</dd></div><div class="total"><dt>يتحصّل من العميل</dt><dd>${money(o.total)}</dd></div></dl></section></div>
+${NEXT[o.status].length ? html`<section><h2>الخطوة الجاية</h2><div class="actions">${NEXT[o.status].map((to) => {
+    const bad = to === "cancelled" || to === "returned";
+    return html`<form method="post" action="/admin/orders/${o.id}/status" ${bad ? html`data-confirm="${ACTION[to]!}؟ مش هتقدر ترجع فيها."` : ""}>
+<input type="hidden" name="from" value="${o.status}"><input type="hidden" name="to" value="${to}">
+${to === "returned" ? html`<label class="check"><input type="checkbox" name="restock" value="1"> الشموع سليمة، رجّعها للمخزون</label>` : ""}
+<button class="btn ${bad ? "danger" : ""}">${ACTION[to]!}</button></form>`;
+  })}</div></section>` : ""}`));
+});
+
+admin.post("/orders/:id{[0-9]+}/status", async (c) => {
+  const id = Number(c.req.param("id"));
+  const f = await c.req.formData();
+  const ok = await changeStatus(c.env.DB, id, String(f.get("from")) as Status, String(f.get("to")) as Status, f.get("restock") === "1");
+  return c.redirect(`/admin/orders/${id}${ok ? "" : "?stale=1"}`, 303);
+});
+
+/** Quotes a value, and stops spreadsheets from running customer text as a formula. */
+export function csvCell(v: unknown): string {
+  let s = String(v ?? "");
+  if (typeof v === "string" && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return `"${s.replaceAll('"', '""')}"`;
+}
+
+/** Keeps the leading zero in Excel. Safe because stored phones are digits only. */
+const phoneCell = (v: unknown) => (/^\d+$/.test(String(v)) ? `"=""${v}"""` : csvCell(v));
+
+admin.get("/orders.csv", async (c) => {
+  const { results } = await c.env.DB.prepare(`SELECT o.*, (SELECT GROUP_CONCAT(name || ' × ' || qty, '، ') FROM order_items WHERE order_id = o.id) AS lines
+    FROM orders o ORDER BY id DESC`).all<Order & { lines: string }>();
+  const rows = results.map((o) => [o.id, STATUS[o.status], cairoTime(o.created_at), o.name, o.phone, o.governorate, o.address, o.lines, o.subtotal, o.shipping, o.total, o.notes]);
+  const csv = [["رقم الطلب", "الحالة", "الوقت", "الاسم", "الموبايل", "المحافظة", "العنوان", "الشموع", "سعر الشموع", "الشحن", "الإجمالي", "ملاحظات"], ...rows]
+    .map((r) => r.map((v, i) => (i === 4 ? phoneCell(v) : csvCell(v))).join(",")).join("\r\n");
+  return c.body(`\ufeff${csv}`, 200, { "content-type": "text/csv; charset=utf-8", "content-disposition": 'attachment; filename="wanas-orders.csv"' });
+});
+
+admin.get("/products", async (c) => {
+  const { results } = await c.env.DB.prepare("SELECT * FROM products ORDER BY active DESC, id").all<Product>();
+  return c.html(adminPage("الشموع", "products", html`<div class="title"><h1>الشموع</h1><a class="btn" href="/admin/products/new">أضف شمعة</a></div>
+${results.length ? html`<div class="scroll"><table><thead><tr><th>الشمعة</th><th>السعر</th><th>الكمية</th><th>في الموقع</th></tr></thead><tbody>
+${results.map((p) => html`<tr><td><a href="/admin/products/${p.id}">${p.name}</a>${p.is_sample ? " (تجريبية)" : ""}</td><td>${money(p.price)}</td><td>${p.stock}</td><td>${p.active ? "ظاهرة" : "مخفية"}</td></tr>`)}
+</tbody></table></div>` : html`<p>لسه مفيش شموع. ضيف أول واحدة.</p>`}`));
+});
+
+const blank: Product = { id: 0, slug: "", name: "", scent: "", description: "", weight_g: null, burn_hours: null, price: 0, stock: 0, color: "#e8c56b", image_key: null, active: 1, is_sample: 0 };
+
+const productForm = (p: Product, error = "") => adminPage(p.id ? p.name : "شمعة جديدة", "products", html`<p><a href="/admin/products">كل الشموع</a></p>
+<h1>${p.id ? p.name : "شمعة جديدة"}</h1>${error ? html`<p class="note" role="alert">${error}</p>` : ""}
+<form class="edit" method="post" enctype="multipart/form-data" action="/admin/products/${p.id || "new"}">
+<div><label>اسم الشمعة<input name="name" required maxlength="60" value="${p.name}"></label>
+<label>وصف قصير للريحة<input name="scent" maxlength="100" value="${p.scent}"></label>
+<label>الوصف<textarea name="description" rows="5" maxlength="2000">${p.description}</textarea></label>
+<div class="pair"><label>السعر بالجنيه<input name="price" inputmode="numeric" required value="${p.price || ""}"></label>
+<label>${p.id ? "ضيف للكمية (أو نقّص بالسالب)" : "الكمية"}<input name="stock" inputmode="text" dir="ltr" value="0"></label></div>
+${p.id ? html`<p class="hint">المتاح دلوقتي: ${p.stock}</p>` : ""}
+<div class="pair"><label>الوزن بالجرام<input name="weight_g" inputmode="numeric" value="${p.weight_g ?? ""}"></label>
+<label>ساعات الاحتراق<input name="burn_hours" inputmode="numeric" value="${p.burn_hours ?? ""}"></label></div>
+<label class="check"><input type="checkbox" name="active" value="1" ${p.active ? "checked" : ""}> ظاهرة في الموقع</label>
+${p.is_sample ? html`<label class="check"><input type="checkbox" name="is_sample" value="1" checked> بيانات تجريبية</label>` : ""}
+<button class="btn">احفظ</button></div>
+<div><div class="pic" style="--c:${p.color}">${picture(p)}</div>
+<label>الصورة (JPG أو PNG أو WebP، لحد 5 ميجا)<input type="file" name="image" accept="image/jpeg,image/png,image/webp"></label>
+<label>لون الخلفية<input type="color" name="color" value="${p.color}"></label></div></form>`);
+
+admin.get("/products/new", (c) => c.html(productForm(blank)));
+admin.get("/products/:id{[0-9]+}", async (c) => {
+  const p = await c.env.DB.prepare("SELECT * FROM products WHERE id = ?").bind(Number(c.req.param("id"))).first<Product>();
+  return p ? c.html(productForm(p)) : c.notFound();
+});
+
+/** Whole number from a form field: null when empty, NaN when wrong. */
+const whole = (v: unknown) => {
+  const s = westernDigits(String(v ?? "")).trim();
+  return s === "" ? null : /^-?\d{1,7}$/.test(s) ? Number(s) : NaN;
+};
+
+async function saveProduct(c: C, old: Product) {
+  const f = await c.req.formData();
+  const text = (k: string, max: number) => String(f.get(k) ?? "").trim().slice(0, max);
+  const price = whole(f.get("price")), weight = whole(f.get("weight_g")), burn = whole(f.get("burn_hours")), delta = whole(f.get("stock")) ?? 0;
+  const color = text("color", 7);
+  const p: Product = {
+    ...old, name: text("name", 60), scent: text("scent", 100), description: text("description", 2000),
+    price: price || 0, weight_g: weight || null, burn_hours: burn || null, color: /^#[0-9a-f]{6}$/i.test(color) ? color : old.color,
+    active: f.get("active") ? 1 : 0, is_sample: f.get("is_sample") ? 1 : 0,
+  };
+  const bad = (m: string) => c.html(productForm(p, m), 400);
+  if (!p.name) return bad("اكتب اسم الشمعة.");
+  if (!(price! > 0)) return bad("اكتب السعر رقم صحيح أكبر من صفر.");
+  if ([weight, burn].some((n) => n !== null && !(n > 0))) return bad("الوزن وساعات الاحتراق لازم يكونوا أرقام أكبر من صفر.");
+  if (Number.isNaN(delta) || old.stock + delta < 0) return bad("الكمية مش صحيحة.");
+
+  const file = f.get("image") as unknown;
+  if (file instanceof File && file.size > 0) {
+    if (file.size > MAX_IMAGE) return bad("الصورة أكبر من 5 ميجا.");
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const type = imageType(bytes);
+    if (!type) return bad("الصورة لازم تكون JPG أو PNG أو WebP.");
+    p.image_key = `products/${crypto.randomUUID().replaceAll("-", "")}`;
+    await c.env.MEDIA.put(p.image_key, bytes, { httpMetadata: { contentType: type } });
+  }
+
+  const db = c.env.DB;
+  const values = [p.name, p.scent, p.description, p.weight_g, p.burn_hours, p.price, p.color, p.image_key, p.active, p.is_sample];
+  if (old.id) {
+    try {
+      // Stock is changed by a difference, so an order that arrives while this form is open is not lost.
+      await db.prepare(`UPDATE products SET name=?, scent=?, description=?, weight_g=?, burn_hours=?, price=?, color=?, image_key=?, active=?, is_sample=?, stock = stock + ? WHERE id = ?`)
+        .bind(...values, delta, old.id).run();
+    } catch (err) {
+      if (String(err).includes("CHECK constraint failed")) return bad("الكمية مش صحيحة.");
+      throw err;
+    }
+  } else {
+    const slug = `${p.name.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "")}-${crypto.randomUUID().slice(0, 4)}`;
+    await db.prepare(`INSERT INTO products (name,scent,description,weight_g,burn_hours,price,color,image_key,active,is_sample,stock,slug,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .bind(...values, delta, slug, Date.now()).run();
+  }
+  if (old.image_key && old.image_key !== p.image_key) await c.env.MEDIA.delete(old.image_key);
+  return c.redirect("/admin/products", 303);
+}
+
+admin.post("/products/new", (c) => saveProduct(c, blank));
+admin.post("/products/:id{[0-9]+}", async (c) => {
+  const old = await c.env.DB.prepare("SELECT * FROM products WHERE id = ?").bind(Number(c.req.param("id"))).first<Product>();
+  return old ? saveProduct(c, old) : c.notFound();
+});
+
+admin.get("/shipping", async (c) => {
+  const { results } = await c.env.DB.prepare("SELECT * FROM shipping_rates ORDER BY sort").all<Rate>();
+  return c.html(adminPage("الشحن", "shipping", html`<h1>أسعار الشحن</h1><p>سيب الخانة فاضية لو مش بتوصّل للمحافظة. اكتب 0 لو الشحن مجاني.</p>
+${c.req.query("saved") ? html`<p class="note" role="status">الأسعار اتحفظت.</p>` : ""}${c.req.query("bad") ? html`<p class="note" role="alert">فيه سعر مش صحيح. مفيش حاجة اتغيّرت.</p>` : ""}
+<form method="post" class="rates">${results.map((r) => html`<label>${r.governorate}<input name="${r.governorate}" inputmode="numeric" value="${r.fee ?? ""}"></label>`)}
+<button class="btn">احفظ الأسعار</button></form>`));
+});
+admin.post("/shipping", async (c) => {
+  const f = await c.req.formData();
+  const { results } = await c.env.DB.prepare("SELECT * FROM shipping_rates").all<Rate>();
+  const fees = results.map((r) => [whole(f.get(r.governorate)), r.governorate] as const);
+  if (fees.some(([fee]) => fee !== null && !(fee >= 0))) return c.redirect("/admin/shipping?bad=1", 303);
+  await c.env.DB.batch(fees.map((v) => c.env.DB.prepare("UPDATE shipping_rates SET fee = ? WHERE governorate = ?").bind(...v)));
+  return c.redirect("/admin/shipping?saved=1", 303);
+});
