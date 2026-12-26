@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
 import { after, before, beforeEach, test } from "node:test";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { cairoMonthStart, csvCell } from "../src/admin.ts";
@@ -168,4 +169,27 @@ test("small rules", () => {
   assert.equal(imageType(new Uint8Array([0xff, 0xd8, 0xff])), "image/jpeg");
   assert.equal(new Date(cairoMonthStart(Date.UTC(2026, 11, 25))).toISOString(), "2026-11-30T22:00:00.000Z");
   assert.equal(new Date(cairoMonthStart(Date.UTC(2026, 6, 10))).toISOString(), "2026-06-30T21:00:00.000Z");
+});
+
+test("every link, image and font the shop points to exists", async () => {
+  const found = async (path: string) => existsSync(`public${path}`) || (await call(path)).status === 200;
+  for (const page of ["/", "/about", "/cart", "/candles/vanilla", "/no-such-page"]) {
+    const text = await (await call(page)).text();
+    const paths = [...text.matchAll(/(?:href|src)="(\/[^"#]*)/g)].map((m) => m[1]!);
+    assert.ok(paths.length > 8, page);
+    for (const path of new Set(paths)) assert.ok(await found(path), `${page} -> ${path}`);
+  }
+  for (const css of ["shop", "admin"]) {
+    const text = readFileSync(`public/${css}.css`, "utf8");
+    for (const [, path] of text.matchAll(/url\((\/[^)]+)\)/g)) assert.ok(await found(path!), `${css}.css -> ${path}`);
+    assert.ok(text.includes("Markazi Text") && !text.includes("Reem Kufi"), `${css}.css heading font`);
+  }
+});
+
+test("the phone menu button controls the site links, which the footer repeats", async () => {
+  const text = await (await call("/about")).text();
+  assert.match(text, /<button class="menu"[^>]*aria-expanded="false"[^>]*aria-controls="links"/);
+  assert.match(text, /<nav id="links"/);
+  const footer = text.slice(text.indexOf("<footer"));
+  for (const path of ["/#candles", "/about", "/safety", "/shipping", "/privacy"]) assert.ok(footer.includes(`href="${path}"`), path);
 });

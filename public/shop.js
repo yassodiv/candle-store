@@ -30,6 +30,18 @@ document.addEventListener("click", (e) => {
   showCount();
 });
 
+const menu = $(".menu");
+const showMenu = (on) => menu.setAttribute("aria-expanded", on);
+document.addEventListener("click", (e) => {
+  if (menu.contains(e.target)) showMenu(menu.getAttribute("aria-expanded") !== "true");
+  else if (e.target.closest("#links a") || !e.target.closest("#links")) showMenu(false);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || menu.getAttribute("aria-expanded") !== "true") return;
+  showMenu(false);
+  menu.focus();
+});
+
 const form = $("[data-order]");
 // The cart can change in another tab, or while this page sits behind the back button.
 let refresh = () => { cart = read("athr-cart", {}); showCount(); };
