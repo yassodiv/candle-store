@@ -193,3 +193,53 @@ test("the phone menu button controls the site links, which the footer repeats", 
   const footer = text.slice(text.indexOf("<footer"));
   for (const path of ["/#candles", "/about", "/safety", "/shipping", "/privacy"]) assert.ok(footer.includes(`href="${path}"`), path);
 });
+
+/** Home page with one rose candle, one oud candle and one decor piece. */
+const homePieces = () => env.DB.batch([
+  "DELETE FROM products",
+  "INSERT INTO products (id,slug,name,price,stock,scent,material,includes) VALUES (1,'navy','الكحلي',450,5,'الورد','كونكريت','غطا، طبق'),(2,'terra','الطوبي',480,5,'العود','',''),(3,'tray','الطبق الأزرق',180,5,'ديكور','ريزن','')",
+  "INSERT INTO products (id,slug,name,price,stock,scent,active) VALUES (4,'gone','القديمة',100,5,'الفانيليا',0)",
+].map((s) => env.DB.prepare(s)));
+const home = async (scent?: string) => (await call(scent === undefined ? "/" : `/?scent=${encodeURIComponent(scent)}`)).text();
+const names = (page: string) => [...page.matchAll(/<h3><a href="\/candles\/[^"]+">([^<]+)/g)].map((m) => m[1]);
+
+test("the home page filters pieces by scent with plain links", async () => {
+  await homePieces();
+  assert.deepEqual(names(await home()), ["الكحلي", "الطوبي", "الطبق الأزرق"]);
+  const rose = await home("الورد");
+  assert.deepEqual(names(rose), ["الكحلي"]);
+  assert.ok(rose.includes("الورد: قطعة واحدة"));
+  assert.match(rose, /href="\/#candles"[^>]*aria-current="true"/, "the chosen scent links back to all pieces");
+  assert.deepEqual(names(await home("ديكور")), ["الطبق الأزرق"]);
+});
+
+test("only scents that have a piece on sale are offered", async () => {
+  await homePieces();
+  const offered = [...(await home()).matchAll(/data-filter="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(offered, ["الورد", "العود", "ديكور"]);
+});
+
+test("an unknown scent shows every piece, and a sold-off scent says so", async () => {
+  await homePieces();
+  const odd = await home('"><script>x</script>');
+  assert.equal(names(odd).length, 3);
+  assert.ok(!odd.includes("<script>x"));
+  const none = await home("الفانيليا");
+  assert.equal(names(none).length, 0);
+  assert.ok(none.includes("مفيش قطع بريحة الفانيليا دلوقتي"));
+});
+
+test("a card says what the piece is made of and what comes with it", async () => {
+  await homePieces();
+  const page = await home();
+  assert.ok(page.includes("كونكريت، ومعاها غطا وطبق"));
+  assert.ok(page.includes("قطعة ديكور"));
+});
+
+test("the menu links lead to sections that exist on the home page", async () => {
+  const page = await home();
+  const targets = new Set([...page.matchAll(/href="\/#([^"]+)"/g)].map((m) => m[1]));
+  assert.deepEqual([...targets].sort(), ["candles", "materials", "questions"]);
+  for (const id of targets) assert.ok(page.includes(`id="${id}"`), id);
+  for (const [, src] of page.matchAll(/src="(\/art\/[^"]+)"/g)) assert.ok(existsSync(`public${src}`), src);
+});

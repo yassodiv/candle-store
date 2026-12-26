@@ -42,6 +42,44 @@ document.addEventListener("keydown", (e) => {
   menu.focus();
 });
 
+const hero = $("[data-hero]");
+if (hero) {
+  const button = $("[data-snuff]");
+  const toggle = () => { button.textContent = hero.classList.toggle("off") ? "ولّعها تاني" : "اطفي الشمعة"; };
+  button.onclick = $("[data-flame]").onclick = toggle;
+}
+
+// Scent links work as plain pages. Here only the pieces are swapped, so the page keeps its place.
+let shownUrl = location.pathname + location.search;
+let latest = 0;
+async function showPieces(url, focus) {
+  const turn = ++latest;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error();
+    const page = new DOMParser().parseFromString(await res.text(), "text/html");
+    if (turn !== latest) return;
+    const parts = [...document.querySelectorAll("[data-part]")].map((el) => [el, page.querySelector(`[data-part="${el.dataset.part}"]`)]);
+    if (parts.some(([, next]) => !next)) throw new Error();
+    for (const [el, next] of parts) el.replaceChildren(...next.childNodes);
+    shownUrl = url.pathname + url.search;
+    if (focus === undefined) return;
+    history.pushState(null, "", url);
+    ([...document.querySelectorAll("[data-filter]")].find((a) => a.dataset.filter === focus) ?? $("[data-filter]"))?.focus({ preventScroll: true });
+  } catch {
+    if (turn === latest) focus === undefined ? location.reload() : location.assign(url);
+  }
+}
+document.addEventListener("click", (e) => {
+  const a = e.target.closest("[data-filter]");
+  if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  e.preventDefault();
+  showPieces(new URL(a.href), a.dataset.filter);
+});
+addEventListener("popstate", () => {
+  if ($("[data-part]") && location.pathname + location.search !== shownUrl) showPieces(new URL(location.href));
+});
+
 const form = $("[data-order]");
 // The cart can change in another tab, or while this page sits behind the back button.
 let refresh = () => { cart = read("athr-cart", {}); showCount(); };

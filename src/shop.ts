@@ -2,8 +2,9 @@ import { Hono } from "hono";
 import { html, raw } from "hono/html";
 import { createOrder, parseOrder } from "./orders.ts";
 import { ipBucket, notifyOwner, passesBotCheck, sha256 } from "./services.ts";
+import { DECOR, SCENTS } from "./types.ts";
 import type { Env, Order, OrderItem, Product, Rate } from "./types.ts";
-import { BRAND, heroArt, money, picture, shopPage } from "./ui.ts";
+import { BRAND, money, picture, shopPage } from "./ui.ts";
 
 export const shop = new Hono<{ Bindings: Env }>();
 
@@ -13,21 +14,62 @@ const activeProducts = async (db: D1Database) =>
 const isDemo = (ps: Product[]) => ps.some((p) => p.is_sample);
 
 const addButton = (p: Product) => p.stock > 0
-  ? html`<button class="btn" type="button" data-add="${p.id}" data-name="${p.name}" aria-label="أضف للسلة: ${p.name}">أضف للسلة</button>`
+  ? html`<button class="btn" type="button" data-add="${p.id}" data-name="${p.name}" aria-label="ضيف للسلة: ${p.name}">ضيف للسلة</button>`
   : html`<button class="btn" type="button" disabled aria-label="خلصت: ${p.name}">خلصت</button>`;
+
+const PRINTS: Record<string, string> = {
+  "التوت البري": "berry", "التوت المسكّر": "sweet", "الفانيليا": "vanilla", "الورد": "rose", "العود": "oud", [DECOR]: "dry",
+};
+const count = (n: number) => n === 1 ? "قطعة واحدة" : n === 2 ? "قطعتين" : n >= 3 && n <= 10 ? `${n} قطع` : `${n} قطعة`;
+
+/** What a piece is made of and what comes with it, or nothing until the owner fills it in. */
+const madeOf = (p: Product) =>
+  [p.material, p.includes && `${p.material ? "ومعاها" : "معاها"} ${p.includes.split("، ").join(" و")}`].filter(Boolean).join("، ");
+
+const card = (p: Product) => html`<li class="card" style="--c:${p.color}">
+<a class="pic" href="/candles/${p.slug}" tabindex="-1" aria-hidden="true">${picture(p)}</a>
+<h3><a href="/candles/${p.slug}">${p.name}</a></h3>
+<p class="scent">${p.scent === DECOR ? "قطعة ديكور" : p.scent}</p>${madeOf(p) ? html`<p class="made">${madeOf(p)}</p>` : ""}
+<div class="buy"><strong>${money(p.price)}</strong>${addButton(p)}</div></li>`;
+
+/** The scent links are real pages. shop.js only swaps the data-part areas so the page does not reload. */
+function pieces(all: Product[], scent: string) {
+  const shown = scent ? all.filter((p) => p.scent === scent) : all;
+  const none = scent === DECOR ? "مفيش قطع ديكور دلوقتي." : `مفيش قطع بريحة ${scent} دلوقتي.`;
+  return html`<section class="wrap" id="candles"><div class="head"><h2>كل قطعة بريحتها</h2><p>اختار ريحة تشوف قطعها، أو انزل شوفهم كلهم.</p></div>
+<ul class="scents" aria-label="اعرض القطع حسب الريحة" data-part="scents">${SCENTS.filter((s) => all.some((p) => p.scent === s)).map((s) => html`<li>
+<a href="${s === scent ? "/" : `/?scent=${encodeURIComponent(s)}`}#candles" data-filter="${s}" ${s === scent ? raw('aria-current="true"') : ""}><img src="/art/print-${PRINTS[s]}.webp" alt="" width="800" height="1000" loading="lazy"><span>${s}</span></a></li>`)}</ul>
+<div class="found"><p role="status" data-part="found">${!scent ? `كل القطع: ${all.length}` : shown.length ? `${scent}: ${count(shown.length)}` : none}</p>
+<p data-part="all">${scent ? html`<a href="/#candles" data-filter="">اعرض الكل</a>` : ""}</p></div>
+<div data-part="pieces">${shown.length ? html`<ul class="grid">${shown.map(card)}${scent ? "" : html`<li class="say"><h3>كله مصبوب بالإيد، حتى الكوستر</h3><p>فهتلاقي كل قطعة مختلفة شوية عن أختها.</p></li>`}</ul>` : ""}</div></section>`;
+}
+
+const HERO = html`<section class="hero" data-hero><div class="copy"><h1><span>الشمعة تنطفي،</span> <span>والأثر يفضل</span></h1>
+<p>شموع من صويا وشمع عسل طبيعي 100%، معمولة بالإيد. والكوباية تفضل معاك بعد ما الشمعة تخلص.</p>
+<div class="acts"><a class="btn" href="#candles">شوف القطع</a><button class="btn ghost" type="button" data-snuff>اطفي الشمعة</button></div></div>
+<div class="stage"><img class="photo" src="/art/hero-out.jpg" alt="" width="853" height="855"><img class="photo lit" src="/art/hero-lit.jpg" alt="شمعة خضرا مضلعة على طبق أخضر في الضلمة" width="853" height="855" fetchpriority="high">
+<img class="smoke" src="/art/smoke.webp" alt="" width="900" height="1300"><i class="coal"></i><div class="flame" data-flame></div></div></section>`;
+
+const STORY = html`<section class="after"><div class="wrap"><h2>بعد ما تنطفي، بيفضل تلات حاجات</h2><ul class="traces">
+<li><div class="im"><img src="/art/trace-room.jpg" alt="شمعة في كوباية مدورة بعروق وردي" width="747" height="747" loading="lazy"></div><h3>في المكان</h3><p>الريحة تفضل في الأوضة.</p></li>
+<li><div class="im"><img class="close" src="/art/trace-skin.jpg" alt="سطح الشمع عن قرب" width="1024" height="1024" loading="lazy"></div><h3>على بشرتك</h3><p>بنستخدم الشمع الدافي لوشن على بشرتنا. اطفي الشمعة، واستنى لحد ما السخونة تروح، وجرّبه على حتة صغيرة الأول.</p></li>
+<li><div class="im"><img class="high" src="/art/trace-home.jpg" alt="فازة وردي فيها زهور مجففة" width="853" height="1138" loading="lazy"></div><h3>في بيتك</h3><p>الكوباية الفاضية تبقى مكان لوردة ناشفة أو حاجاتك الصغيرة.</p></li></ul></div></section>
+<section class="mat" id="materials"><img src="/art/print-dry.webp" alt="" width="800" height="1000" loading="lazy"><div class="copy"><h2>جوه طبيعي،<br>وبره مصبوب بالإيد</h2>
+<h3>اللي بيتحرق</h3><dl><div><dt>الشمع</dt><dd>صويا وشمع عسل، طبيعي 100%.</dd></div><div><dt>الريحة</dt><dd>زيوت عطرية طبيعية.</dd></div><div><dt>الفتيل</dt><dd>خامة طبيعية.</dd></div></dl>
+<h3>اللي بيفضل</h3><dl><div><dt>الكوباية</dt><dd>كونكريت أو ريزن، حسب القطعة.</dd></div><div><dt>الكوستر</dt><dd>بنصبّه بإيدينا كمان، عشان يكمّل القطعة.</dd></div></dl></div></section>
+<section class="wrap faq" id="questions"><h2>قبل ما تطلب</h2><div>
+<div><h3>بدفع إزاي؟</h3><p>عند الاستلام. هنكلمك نأكد الطلب قبل الشحن.</p></div>
+<div><h3>الشحن بكام؟</h3><p>حسب المحافظة، وبيظهرلك في السلة قبل ما تأكد الطلب.</p></div>
+<div><h3>أول مرة أولّعها أعمل إيه؟</h3><p>سيبها لحد ما السطح كله يسيح، عشان الشمع يخلص بالتساوي. وماتسيبهاش والعة لوحدها. <a href="/safety">باقي نصايح الأمان</a></p></div>
+<div><h3>كل القطع شبه الصور؟</h3><p>كل قطعة مصبوبة لوحدها، فالعروق والألوان بتختلف شوية من واحدة للتانية.</p></div>
+<div><h3>ينفع أرجّعها؟</h3><p>خلال 14 يوم من الاستلام، لو ما اتولعتش وفي تغليفها. ولو وصلت مكسورة نبدلها أو نرجعلك فلوسك. <a href="/shipping">الشحن والاسترجاع</a></p></div></div></section>`;
 
 shop.get("/", async (c) => {
   const ps = await activeProducts(c.env.DB);
-  return c.html(shopPage(BRAND, html`
-<section class="hero"><div class="copy"><h1>الشمعة تنطفي،<br>والأثر يفضل.</h1>
-<p>شموع معطرة معمولة بالإيد في مصر. اطلب من هنا وادفع لما توصلك.</p>
-<a class="btn" href="#candles">شوف الشموع</a></div>${heroArt()}</section>
-<section class="wrap" id="candles"><h2>الشموع</h2>
-${ps.length ? html`<ul class="grid">${ps.map((p) => html`<li class="card" style="--c:${p.color}">
-<a class="pic" href="/candles/${p.slug}">${picture(p)}</a>
-<div class="row"><h3><a href="/candles/${p.slug}">${p.name}</a></h3><strong>${money(p.price)}</strong></div>
-<p>${p.scent}</p>${addButton(p)}</li>`)}</ul>` : html`<p>الشموع بتتجهز دلوقتي. ارجع لنا قريب.</p>`}
-</section>`, { demo: isDemo(ps) }));
+  const asked = c.req.query("scent") ?? "";
+  const list = ps.length ? pieces(ps, SCENTS.includes(asked) ? asked : "")
+    : html`<section class="wrap" id="candles"><h2>كل قطعة بريحتها</h2><p>القطع بتتجهز دلوقتي. ارجع لنا قريب.</p></section>`;
+  return c.html(shopPage(BRAND, html`${HERO}${list}${STORY}`, { demo: isDemo(ps) }));
 });
 
 shop.get("/candles/:slug", async (c) => {
