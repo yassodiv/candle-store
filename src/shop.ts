@@ -1,10 +1,12 @@
 import { Hono } from "hono";
+import type { Context } from "hono";
 import { html, raw } from "hono/html";
 import { createOrder, parseOrder } from "./orders.ts";
 import { ipBucket, notifyOwner, passesBotCheck, sha256 } from "./services.ts";
 import { DECOR, SCENTS } from "./types.ts";
 import type { Env, Order, OrderItem, Product, Rate } from "./types.ts";
 import { BRAND, money, picture, shopPage } from "./ui.ts";
+import type { Search } from "./ui.ts";
 
 export const shop = new Hono<{ Bindings: Env }>();
 
@@ -15,6 +17,9 @@ const shippingRates = async (db: D1Database) =>
   (await db.prepare("SELECT * FROM shipping_rates WHERE fee IS NOT NULL ORDER BY sort").all<Rate>()).results;
 
 const rateOptions = (rates: Rate[]) => rates.map((r) => html`<option data-fee="${r.fee}">${r.governorate}</option>`);
+
+/** The live address when it is set, so that copies on other addresses still point to it. */
+const siteOrigin = (c: Context<{ Bindings: Env }>) => (c.env.SITE_URL || new URL(c.req.url).origin).replace(/\/+$/, "");
 
 const isDemo = (ps: Product[]) => ps.some((p) => p.is_sample);
 
@@ -71,11 +76,49 @@ const STORY = html`<section class="after"><div class="wrap"><h2>بعد ما تن
 
 shop.get("/", async (c) => {
   const ps = await activeProducts(c.env.DB);
+  const origin = siteOrigin(c);
   const asked = c.req.query("scent") ?? "";
   const list = ps.length ? pieces(ps, SCENTS.includes(asked) ? asked : "")
     : html`<section class="wrap" id="candles"><h2>كل قطعة بريحتها</h2><p>القطع بتتجهز دلوقتي. ارجع لنا قريب.</p></section>`;
-  return c.html(shopPage(BRAND, html`${HERO}${list}${STORY}`, { demo: isDemo(ps) }));
+  return c.html(shopPage(BRAND, html`${HERO}${list}${STORY}`, {
+    demo: isDemo(ps),
+    search: isDemo(ps) ? undefined : {
+      origin, path: "/", description: "شموع من صويا وشمع عسل طبيعي 100%، معمولة بالإيد في مصر. اختار ريحتك، والكوباية تفضل معاك. الدفع عند الاستلام.",
+      data: [{ "@context": "https://schema.org", "@type": "Organization", name: BRAND, alternateName: "Athr", url: `${origin}/`, logo: `${origin}/apple-touch-icon.png` },
+        { "@context": "https://schema.org", "@type": "WebSite", name: BRAND, alternateName: "Athr", url: `${origin}/`, inLanguage: "ar-EG" }],
+    },
+  }));
 });
+
+const piecePath = (p: Product) => `/candles/${encodeURIComponent(p.slug)}`;
+
+/** "شمعة بريحة الورد" or "قطعة ديكور", or nothing for an old piece without a scent. */
+const kind = (p: Product) => p.scent === DECOR ? "قطعة ديكور" : p.scent && `شمعة بريحة ${p.scent}`;
+
+function pieceSearch(p: Product, origin: string): Search {
+  const end = " معمولة بالإيد في مصر، والدفع عند الاستلام.";
+  const about = p.description.replace(/\s+/g, " ").trim()
+    || `${[p.name, kind(p), madeOf(p)].filter(Boolean).join("، ")}.`;
+  const room = 155 - end.length;
+  const description = (about.length > room ? `${about.slice(0, room).replace(/\s+\S*$/, "")}…` : about) + end;
+  const path = piecePath(p);
+  const image = p.image_key ? `/img/${p.image_key}` : undefined;
+  return {
+    origin, path, description, image,
+    data: [{
+      "@context": "https://schema.org", "@type": "Product", name: p.name, description: p.description || description, sku: String(p.id),
+      brand: { "@type": "Brand", name: BRAND }, ...(image && { image: origin + image }), ...(p.material && { material: p.material }),
+      ...(p.weight_g && { weight: { "@type": "QuantitativeValue", value: p.weight_g, unitCode: "GRM" } }),
+      offers: {
+        "@type": "Offer", url: origin + path, price: p.price, priceCurrency: "EGP", itemCondition: "https://schema.org/NewCondition",
+        availability: `https://schema.org/${p.stock > 0 ? "InStock" : "OutOfStock"}`,
+      },
+    }, {
+      "@context": "https://schema.org", "@type": "BreadcrumbList", itemListElement: [
+        { "@type": "ListItem", position: 1, name: "القطع", item: `${origin}/` }, { "@type": "ListItem", position: 2, name: p.name, item: origin + path }],
+    }],
+  };
+}
 
 const row = (label: string, value: unknown) => value ? html`<div><dt>${label}</dt><dd>${value}</dd></div>` : "";
 
@@ -87,7 +130,7 @@ shop.get("/candles/:slug", async (c) => {
   const others = all.filter((x) => x !== p);
   const more = [...others.filter((x) => x.scent === p.scent), ...others.filter((x) => x.scent !== p.scent)].slice(0, 3);
   const quantity = html`<div class="qty" role="group" aria-label="العدد"><button type="button" data-q="-1" aria-label="قلّل" aria-disabled="true">−</button><span class="n" data-n aria-live="polite">1</span><button type="button" data-q="1" aria-label="زوّد" aria-disabled="${p.stock < 2}">+</button></div>`;
-  return c.html(shopPage(p.name, html`<p class="crumb"><a href="/#candles">القطع</a> / ${p.name}</p>
+  return c.html(shopPage([p.name, kind(p)].filter(Boolean).join("، "), html`<p class="crumb"><a href="/#candles">القطع</a> / ${p.name}</p>
 <article class="product" style="--c:${p.color}" data-piece data-price="${p.price}" data-max="${p.stock}">
 <div class="pic">${picture(p, true)}</div>
 <div class="info"><h1>${p.name}</h1>${p.scent ? html`<p class="lead">${candle ? `ريحة ${p.scent}` : "قطعة ديكور"}</p>` : ""}
@@ -103,7 +146,7 @@ ${row(candle ? "الكوباية" : "الخامة", p.material)}${row("الوز�
 ${candle ? html`<h2>من الشمعة للّوشن</h2><ol><li>سيبها والعة لحد ما السطح كله يسيح.</li><li>اطفيها، واستنى لحد ما الشمع يبقى دافي مش سخن.</li><li>جرّبه على حتة صغيرة الأول، وبعدها ادهن.</li></ol>
 <h2>ولما تخلص</h2><p>نضّف الكوباية وخليها لوردة ناشفة أو حاجاتك الصغيرة.</p><p><a href="/safety">إزاي تستخدم الشمعة بأمان</a></p>` : ""}</div></article>
 ${more.length ? html`<section class="wrap more"><h2>قطع تانية</h2><ul class="grid">${more.map(card)}</ul></section>` : ""}
-${p.stock > 0 ? html`<div class="bar"><div><span data-bar-name>${p.name}</span><b data-bar-sum>${money(p.price)}</b></div>${addButton(p)}</div>` : ""}`, { demo: !!p.is_sample }));
+${p.stock > 0 ? html`<div class="bar"><div><span data-bar-name>${p.name}</span><b data-bar-sum>${money(p.price)}</b></div>${addButton(p)}</div>` : ""}`, { demo: !!p.is_sample, search: p.is_sample ? undefined : pieceSearch(p, siteOrigin(c)) }));
 });
 
 shop.get("/cart", async (c) => {
@@ -177,24 +220,37 @@ shop.get("/thanks/:key", async (c) => {
 <p class="price">هتدفع عند الاستلام: ${money(o.total)}</p><a class="btn" href="/">ارجع للشموع</a></div>`));
 });
 
-const pages: Record<string, [string, string]> = {
-  about: ["عن أثر", `<p class="lead">الأثر هو اللي بيفضل بعد ما الشمعة تنطفي: ريحة في المكان، وقعدة تفتكرها.</p>
+const pages: Record<string, [title: string, description: string, content: string]> = {
+  about: ["عن أثر", "أثر شموع بتتصب وبتتجهز بالإيد في مصر بكميات صغيرة. اعرف حكاية الاسم وإزاي بنوصّلك شمعتك.", `<p class="lead">الأثر هو اللي بيفضل بعد ما الشمعة تنطفي: ريحة في المكان، وقعدة تفتكرها.</p>
 <p>كل شمعة هنا بتتصب وبتتجهز بالإيد في مصر، بكميات صغيرة.</p>
 <p>بتختار شمعتك وتكتب عنوانك، وإحنا بنكلمك نأكد الطلب ونشحنه لك. وبتدفع لما توصلك.</p>`],
-  shipping: ["الشحن والاسترجاع", `<h2>الشحن</h2><p>سعر الشحن حسب المحافظة، وبيظهر لك قبل ما تأكد الطلب. بنكلمك الأول نأكد، وبعدها نشحن.</p>
+  shipping: ["الشحن والاسترجاع", "سعر الشحن حسب المحافظة وبيظهر قبل ما تأكد الطلب. واعرف إزاي ترجع قطعة أو تبدلها لو وصلت مكسورة.", `<h2>الشحن</h2><p>سعر الشحن حسب المحافظة، وبيظهر لك قبل ما تأكد الطلب. بنكلمك الأول نأكد، وبعدها نشحن.</p>
 <h2>الاسترجاع</h2><p>لو الشمعة وصلت مكسورة أو مش اللي طلبتها، كلمنا وهنبدلها أو نرجع لك فلوسك.</p>
 <p>تقدر ترجع الشمعة خلال 14 يوم من الاستلام، بشرط تكون ما اتولعتش وفي تغليفها.</p>`],
-  privacy: ["الخصوصية", `<p>بناخد اسمك ورقمك وعنوانك عشان نأكد طلبك ونوصّله، ومش بنبيع بياناتك لحد.</p>
+  privacy: ["الخصوصية", "البيانات اللي متجر أثر بياخدها عشان يأكد طلبك ويوصّله، ومين بيشوفها، وإزاي تطلب مسحها.", `<p>بناخد اسمك ورقمك وعنوانك عشان نأكد طلبك ونوصّله، ومش بنبيع بياناتك لحد.</p>
 <p>شركة الشحن بتاخد البيانات اللي محتاجاها للتوصيل بس.</p>
 <p>السلة محفوظة على جهازك إنت. ولو عايز تمسح بيانات طلب قديم، كلمنا.</p>`],
-  safety: ["أمان الشموع", `<ul><li>ماتسيبش الشمعة والعة لوحدها أبدًا.</li><li>خليها بعيد عن الأطفال والحيوانات والستاير وأي حاجة بتولع.</li>
+  safety: ["أمان الشموع", "نصايح بسيطة عشان تولّع شمعتك بأمان: أول مرة، قص الفتيل، المكان المناسب، وإمتى تبطّل تستخدمها.", `<ul><li>ماتسيبش الشمعة والعة لوحدها أبدًا.</li><li>خليها بعيد عن الأطفال والحيوانات والستاير وأي حاجة بتولع.</li>
 <li>حطها على سطح ثابت بيستحمل الحرارة، وبعيد عن الهوا.</li><li>قص الفتيل لحوالي نص سنتي قبل كل مرة.</li>
 <li>أول مرة، سيبها لحد ما السطح كله يسيح، عشان تسيح بالتساوي بعد كده.</li><li>ماتولعهاش أكتر من 4 ساعات متواصلة.</li>
 <li>وقّف استخدامها لما يفضل حوالي سنتي شمع في القاع.</li><li>ماتنقلهاش وهي والعة أو الشمع لسه سايح، وماتطفيهاش بمية.</li></ul>`],
 };
-for (const [path, [title, content]] of Object.entries(pages)) {
-  shop.get(`/${path}`, (c) => c.html(shopPage(title, html`<div class="wrap narrow prose"><h1>${title}</h1>${raw(content)}</div>`)));
+for (const [path, [title, description, content]] of Object.entries(pages)) {
+  shop.get(`/${path}`, (c) => c.html(shopPage(title, html`<div class="wrap narrow prose"><h1>${title}</h1>${raw(content)}</div>`, {
+    search: { origin: siteOrigin(c), path: `/${path}`, description },
+  })));
 }
+
+// The cart is not blocked here: a search engine has to open it to see that it asks to be left out.
+shop.get("/robots.txt", (c) => c.text(`User-agent: *\nDisallow: /admin\nDisallow: /api/\n\nSitemap: ${siteOrigin(c)}/sitemap.xml\n`));
+
+shop.get("/sitemap.xml", async (c) => {
+  const { results } = await c.env.DB.prepare("SELECT * FROM products WHERE active = 1 AND is_sample = 0 ORDER BY id").all<Product>();
+  const paths = ["/", ...Object.keys(pages).map((p) => `/${p}`), ...results.map(piecePath)];
+  const origin = siteOrigin(c);
+  return c.body(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${
+    paths.map((p) => `<url><loc>${origin}${p}</loc></url>`).join("\n")}\n</urlset>\n`, 200, { "content-type": "application/xml; charset=utf-8" });
+});
 
 shop.get("/img/products/:file{[0-9a-f]{32}}", async (c) => {
   const obj = await c.env.MEDIA.get(`products/${c.req.param("file")}`);

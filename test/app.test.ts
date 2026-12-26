@@ -293,3 +293,82 @@ test("the cart data has a picture, a link and a scent for each piece", async () 
   assert.deepEqual({ id, slug, scent, image }, { id: 1, slug: "navy", scent: "الورد", image: "/art/print-rose.webp" });
   assert.equal(products[1]!.image, "/img/products/abc");
 });
+
+const live = () => ({ ...env, SITE_URL: `${LIVE}/` });
+const liveText = async (path: string) => (await call(path, {}, live())).text();
+const meta = (page: string, name: string) => page.match(new RegExp(`<meta (?:name|property)="${name}" content="([^"]*)"`))?.[1];
+const canonical = (page: string) => page.match(/<link rel="canonical" href="([^"]+)"/)?.[1];
+const data = (page: string) => [...page.matchAll(/<script type="application\/ld\+json">(.*?)<\/script>/gs)].map((m) => JSON.parse(m[1]!)) as Record<string, any>[];
+
+test("each public page has its own title, description and address on the live domain", async () => {
+  await homePieces();
+  const seen = new Set<string>();
+  for (const path of ["/", "/candles/navy", "/candles/tray", "/about", "/shipping", "/privacy", "/safety"]) {
+    const page = await liveText(path);
+    const title = page.match(/<title>([^<]+)/)![1]!, text = meta(page, "description")!;
+    assert.ok(text.length >= 40 && text.length <= 160, `${path}: ${text.length}`);
+    assert.ok(!seen.has(title) && !seen.has(text), path);
+    seen.add(title).add(text);
+    assert.equal(canonical(page), LIVE + path);
+    assert.equal(meta(page, "og:url"), LIVE + path);
+    assert.equal(meta(page, "og:image"), `${LIVE}/share.jpg`);
+    assert.equal(meta(page, "robots"), undefined, path);
+  }
+  assert.ok(existsSync("public/share.jpg"));
+});
+
+test("a piece title says what the piece is", async () => {
+  await homePieces();
+  assert.ok((await liveText("/candles/navy")).includes("<title>الكحلي، شمعة بريحة الورد | أثر</title>"));
+  assert.ok((await liveText("/candles/tray")).includes("<title>الطبق الأزرق، قطعة ديكور | أثر</title>"));
+});
+
+test("a filtered list points search engines to the home page", async () => {
+  await homePieces();
+  assert.equal(canonical(await liveText(`/?scent=${encodeURIComponent("الورد")}`)), `${LIVE}/`);
+});
+
+test("the cart, orders, errors and sample pieces stay out of search", async () => {
+  await homePieces();
+  const { url } = (await (await order(body({ items: [{ id: 1, qty: 1 }], expectedTotal: 510 }))).json()) as { url: string };
+  for (const path of ["/cart", url, "/no-such-page"]) {
+    const page = await liveText(path);
+    assert.equal(meta(page, "robots"), "noindex", path);
+    assert.equal(canonical(page), undefined, path);
+  }
+  await env.DB.prepare("UPDATE products SET is_sample = 1 WHERE id = 1").run();
+  assert.equal(meta(await liveText("/candles/navy"), "robots"), "noindex");
+  assert.equal(meta(await liveText("/"), "robots"), "noindex");
+  assert.ok(!(await liveText("/sitemap.xml")).includes("navy"));
+});
+
+test("a piece gives search engines its price, stock and photo", async () => {
+  await homePieces();
+  await env.DB.prepare("UPDATE products SET image_key = 'products/abc', weight_g = 220, name = 'x</script><b>' WHERE id = 1").run();
+  const page = await liveText("/candles/navy");
+  const product = data(page).find((x) => x["@type"] === "Product")!;
+  assert.equal(product.name, "x</script><b>");
+  assert.equal(product.image, `${LIVE}/img/products/abc`);
+  assert.equal(meta(page, "og:image"), `${LIVE}/img/products/abc`);
+  assert.deepEqual([product.offers.price, product.offers.priceCurrency, product.offers.availability, product.offers.url], [450, "EGP", "https://schema.org/InStock", `${LIVE}/candles/navy`]);
+  await env.DB.prepare("UPDATE products SET stock = 0 WHERE id = 2").run();
+  const sold = data(await liveText("/candles/terra")).find((x) => x["@type"] === "Product")!;
+  assert.equal(sold.offers.availability, "https://schema.org/OutOfStock");
+  assert.ok(!("image" in sold) && !("material" in sold), "missing details are left out");
+});
+
+test("robots.txt and the sitemap list the pages on sale", async () => {
+  await homePieces();
+  await env.DB.prepare("UPDATE products SET slug = 'الكحلي-1a2b' WHERE id = 1").run();
+  const robots = await liveText("/robots.txt");
+  assert.ok(robots.includes("Disallow: /admin") && robots.includes(`Sitemap: ${LIVE}/sitemap.xml`));
+  const res = await call("/sitemap.xml", {}, live());
+  assert.match(res.headers.get("content-type")!, /xml/);
+  const urls = [...(await res.text()).matchAll(/<loc>([^<]+)/g)].map((m) => m[1]!);
+  assert.deepEqual(urls, [...["/", "/about", "/shipping", "/privacy", "/safety"], `/candles/${encodeURIComponent("الكحلي-1a2b")}`, "/candles/terra", "/candles/tray"].map((p) => LIVE + p));
+  for (const url of urls) {
+    const page = await call(url, {}, live());
+    assert.equal(page.status, 200, url);
+    assert.equal(canonical(await page.text()), url);
+  }
+});

@@ -38,6 +38,8 @@ export function picture(p: Product, eager = false) {
   return html`<svg viewBox="-25 50 350 350" role="img" aria-label="رسم لشمعة ${p.name}">${vessel(`p${p.id}`, "var(--c)", p.name.length <= 12 ? p.name : BRAND)}</svg>`;
 }
 
+const fullTitle = (title: string) => title === BRAND ? `${BRAND} Athr | شموع معطرة معمولة بالإيد` : `${title} | ${BRAND}`;
+
 type Html = ReturnType<typeof html>;
 
 const head = (title: string, css: string) => html`<meta charset="utf-8">
@@ -47,9 +49,23 @@ const head = (title: string, css: string) => html`<meta charset="utf-8">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="stylesheet" href="/${css}.css">`;
 
-export const shopPage = (title: string, main: Html, opts: { demo?: boolean; script?: Html } = {}) => html`<!doctype html>
-<html lang="ar" dir="rtl"><head>${head(title === BRAND ? `${BRAND} Athr | شموع معطرة` : `${title} | ${BRAND}`, "shop")}
-<meta name="description" content="شموع معطرة معمولة بالإيد في مصر. الدفع عند الاستلام."></head>
+/** What search engines and shared links show. `data` is schema.org JSON-LD. */
+export type Search = { origin: string; path: string; description: string; image?: string; data?: object[] };
+
+// "<" is escaped so that a product name can never close the script tag. Data blocks do not run, so the CSP allows them.
+const jsonLd = (data: object) => raw(`<script type="application/ld+json">${JSON.stringify(data).replaceAll("<", "\\u003c")}</script>`);
+
+const searchTags = (title: string, s: Search) => html`<meta name="description" content="${s.description}">
+<link rel="canonical" href="${s.origin}${s.path}">
+<meta property="og:type" content="website"><meta property="og:site_name" content="${BRAND}"><meta property="og:locale" content="ar_EG">
+<meta property="og:title" content="${title}"><meta property="og:description" content="${s.description}">
+<meta property="og:url" content="${s.origin}${s.path}"><meta property="og:image" content="${s.origin}${s.image ?? "/share.jpg"}">
+<meta name="twitter:card" content="summary_large_image">${(s.data ?? []).map(jsonLd)}`;
+
+/** A page without `search` is private or temporary, so it asks search engines to leave it out. */
+export const shopPage = (title: string, main: Html, opts: { demo?: boolean; script?: Html; search?: Search } = {}) => html`<!doctype html>
+<html lang="ar" dir="rtl"><head>${head(fullTitle(title), "shop")}<meta name="theme-color" content="#0a0b07">
+${opts.search ? searchTags(fullTitle(title), opts.search) : html`<meta name="robots" content="noindex">`}</head>
 <body>
 <a class="skip" href="#main">روح للمحتوى</a>
 ${opts.demo ? html`<p class="demo">نسخة تجريبية: المنتجات والأسعار للتجربة بس.</p>` : ""}
