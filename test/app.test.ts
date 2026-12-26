@@ -243,3 +243,53 @@ test("the menu links lead to sections that exist on the home page", async () => 
   for (const id of targets) assert.ok(page.includes(`id="${id}"`), id);
   for (const [, src] of page.matchAll(/src="(\/art\/[^"]+)"/g)) assert.ok(existsSync(`public${src}`), src);
 });
+
+const piece = async (slug: string) => (await call(`/candles/${slug}`)).text();
+
+test("a candle page shows its scent print, material and lotion steps", async () => {
+  await homePieces();
+  await env.DB.prepare("UPDATE products SET weight_g = 220, burn_hours = 40 WHERE id = 1").run();
+  const page = await piece("navy");
+  for (const part of ["ريحة الورد", "/art/print-rose.webp", "كونكريت، ومعاها غطا وطبق", "<dt>الكوباية</dt><dd>كونكريت</dd>", "220 جرام", "من الشمعة للّوشن", "جرّبه على حتة صغيرة"]) assert.ok(page.includes(part), part);
+});
+
+test("a decor page has no candle advice, and missing details are left out", async () => {
+  await homePieces();
+  const tray = await piece("tray");
+  assert.ok(tray.includes("قطعة ديكور") && tray.includes("<dt>الخامة</dt><dd>ريزن</dd>"));
+  for (const part of ["للّوشن", "<dt>الشمع</dt>", "<dt>الوزن</dt>", 'class="print"', "/safety\">إزاي"]) assert.ok(!tray.includes(part), part);
+  assert.ok(!(await piece("terra")).includes("<dt>الكوباية</dt>"));
+});
+
+test("a piece page lists shipping only for governorates with a price", async () => {
+  await homePieces();
+  const page = await piece("navy");
+  assert.deepEqual([...page.matchAll(/<option data-fee="(\d+)">([^<]+)/g)].map((m) => [m[1], m[2]]), [["60", "القاهرة"]]);
+  await env.DB.prepare("UPDATE shipping_rates SET fee = NULL").run();
+  assert.ok(!(await piece("navy")).includes("data-gov"));
+});
+
+test("a sold-out piece cannot be added and has no buy bar", async () => {
+  await homePieces();
+  assert.match(await piece("navy"), /class="bar"/);
+  await env.DB.prepare("UPDATE products SET stock = 0 WHERE id = 1").run();
+  const page = await piece("navy");
+  assert.ok(page.includes("خلصت: الكحلي") && !page.includes('class="bar"') && !page.includes('data-add="1"') && !page.includes("data-q="));
+});
+
+test("a piece page offers other pieces, same scent first, never itself", async () => {
+  await homePieces();
+  await env.DB.prepare("INSERT INTO products (id,slug,name,price,stock,scent) VALUES (9,'marble','أم عروق',400,5,'الورد')").run();
+  assert.deepEqual(names(await piece("navy")), ["أم عروق", "الطوبي", "الطبق الأزرق"]);
+  await env.DB.prepare("DELETE FROM products WHERE id <> 1").run();
+  assert.ok(!(await piece("navy")).includes("قطع تانية"));
+});
+
+test("the cart data has a picture, a link and a scent for each piece", async () => {
+  await homePieces();
+  await env.DB.prepare("UPDATE products SET image_key = 'products/abc' WHERE id = 2").run();
+  const { products } = (await (await call("/api/catalog")).json()) as { products: Record<string, unknown>[] };
+  const { id, slug, scent, image } = products[0]!;
+  assert.deepEqual({ id, slug, scent, image }, { id: 1, slug: "navy", scent: "الورد", image: "/art/print-rose.webp" });
+  assert.equal(products[1]!.image, "/img/products/abc");
+});

@@ -11,10 +11,15 @@ export const shop = new Hono<{ Bindings: Env }>();
 const activeProducts = async (db: D1Database) =>
   (await db.prepare("SELECT * FROM products WHERE active = 1 ORDER BY stock = 0, id").all<Product>()).results;
 
+const shippingRates = async (db: D1Database) =>
+  (await db.prepare("SELECT * FROM shipping_rates WHERE fee IS NOT NULL ORDER BY sort").all<Rate>()).results;
+
+const rateOptions = (rates: Rate[]) => rates.map((r) => html`<option data-fee="${r.fee}">${r.governorate}</option>`);
+
 const isDemo = (ps: Product[]) => ps.some((p) => p.is_sample);
 
 const addButton = (p: Product) => p.stock > 0
-  ? html`<button class="btn" type="button" data-add="${p.id}" data-name="${p.name}" aria-label="ضيف للسلة: ${p.name}">ضيف للسلة</button>`
+  ? html`<button class="btn" type="button" data-add="${p.id}" data-name="${p.name}" data-stock="${p.stock}" aria-label="ضيف للسلة: ${p.name}">ضيف للسلة</button>`
   : html`<button class="btn" type="button" disabled aria-label="خلصت: ${p.name}">خلصت</button>`;
 
 const PRINTS: Record<string, string> = {
@@ -59,7 +64,7 @@ const STORY = html`<section class="after"><div class="wrap"><h2>بعد ما تن
 <h3>اللي بيفضل</h3><dl><div><dt>الكوباية</dt><dd>كونكريت أو ريزن، حسب القطعة.</dd></div><div><dt>الكوستر</dt><dd>بنصبّه بإيدينا كمان، عشان يكمّل القطعة.</dd></div></dl></div></section>
 <section class="wrap faq" id="questions"><h2>قبل ما تطلب</h2><div>
 <div><h3>بدفع إزاي؟</h3><p>عند الاستلام. هنكلمك نأكد الطلب قبل الشحن.</p></div>
-<div><h3>الشحن بكام؟</h3><p>حسب المحافظة، وبيظهرلك في السلة قبل ما تأكد الطلب.</p></div>
+<div><h3>الشحن بكام؟</h3><p>حسب المحافظة. بتختارها في صفحة القطعة أو في السلة، والسعر بيظهرلك قبل ما تأكد الطلب.</p></div>
 <div><h3>أول مرة أولّعها أعمل إيه؟</h3><p>سيبها لحد ما السطح كله يسيح، عشان الشمع يخلص بالتساوي. وماتسيبهاش والعة لوحدها. <a href="/safety">باقي نصايح الأمان</a></p></div>
 <div><h3>كل القطع شبه الصور؟</h3><p>كل قطعة مصبوبة لوحدها، فالعروق والألوان بتختلف شوية من واحدة للتانية.</p></div>
 <div><h3>ينفع أرجّعها؟</h3><p>خلال 14 يوم من الاستلام، لو ما اتولعتش وفي تغليفها. ولو وصلت مكسورة نبدلها أو نرجعلك فلوسك. <a href="/shipping">الشحن والاسترجاع</a></p></div></div></section>`;
@@ -72,39 +77,52 @@ shop.get("/", async (c) => {
   return c.html(shopPage(BRAND, html`${HERO}${list}${STORY}`, { demo: isDemo(ps) }));
 });
 
+const row = (label: string, value: unknown) => value ? html`<div><dt>${label}</dt><dd>${value}</dd></div>` : "";
+
 shop.get("/candles/:slug", async (c) => {
-  const p = await c.env.DB.prepare("SELECT * FROM products WHERE slug = ? AND active = 1").bind(c.req.param("slug")).first<Product>();
+  const [all, rates] = await Promise.all([activeProducts(c.env.DB), shippingRates(c.env.DB)]);
+  const p = all.find((x) => x.slug === c.req.param("slug"));
   if (!p) return c.notFound();
-  return c.html(shopPage(p.name, html`<article class="product" style="--c:${p.color}">
+  const candle = p.scent !== DECOR;
+  const others = all.filter((x) => x !== p);
+  const more = [...others.filter((x) => x.scent === p.scent), ...others.filter((x) => x.scent !== p.scent)].slice(0, 3);
+  const quantity = html`<div class="qty" role="group" aria-label="العدد"><button type="button" data-q="-1" aria-label="قلّل" aria-disabled="true">−</button><span class="n" data-n aria-live="polite">1</span><button type="button" data-q="1" aria-label="زوّد" aria-disabled="${p.stock < 2}">+</button></div>`;
+  return c.html(shopPage(p.name, html`<p class="crumb"><a href="/#candles">القطع</a> / ${p.name}</p>
+<article class="product" style="--c:${p.color}" data-piece data-price="${p.price}" data-max="${p.stock}">
 <div class="pic">${picture(p, true)}</div>
-<div class="info"><h1>${p.name}</h1><p class="lead">${p.scent}</p><p class="price">${money(p.price)}</p>
-${p.stock > 0 && p.stock <= 3 ? html`<p class="low">فاضل ${p.stock} بس.</p>` : ""}
-${addButton(p)}
-<p class="desc">${p.description}</p>
-<dl>${p.weight_g ? html`<div><dt>الوزن</dt><dd>${p.weight_g} جرام</dd></div>` : ""}
-${p.burn_hours ? html`<div><dt>مدة الاحتراق</dt><dd>حوالي ${p.burn_hours} ساعة</dd></div>` : ""}
-<div><dt>الدفع</dt><dd>عند الاستلام</dd></div></dl>
-<p><a href="/safety">إزاي تستخدم الشمعة بأمان</a></p></div></article>`, { demo: !!p.is_sample }));
+<div class="info"><h1>${p.name}</h1>${p.scent ? html`<p class="lead">${candle ? `ريحة ${p.scent}` : "قطعة ديكور"}</p>` : ""}
+${madeOf(p) ? html`<p>${madeOf(p)}.</p>` : ""}${p.description ? html`<p class="desc">${p.description}</p>` : ""}
+<p class="price" data-sum>${money(p.price)}</p>
+${p.stock > 0 && p.stock <= 3 ? html`<p class="low">${p.stock === 1 ? "فاضل قطعة واحدة بس." : `فاضل ${count(p.stock)} بس.`}</p>` : ""}
+<div class="add">${p.stock > 0 ? quantity : ""}${addButton(p)}</div>
+<p class="fee">الدفع عند الاستلام، وهنكلمك نأكد قبل الشحن. <a href="/shipping">الشحن والاسترجاع</a></p>
+${rates.length ? html`<div class="ship"><label for="gov">الشحن لحد فين؟</label><select id="gov" data-gov><option value="">اختار المحافظة</option>${rateOptions(rates)}</select><p class="fee" role="status" data-fee-text></p></div>` : ""}
+${candle && PRINTS[p.scent] ? html`<div class="print"><img src="/art/print-${PRINTS[p.scent]}.webp" alt="" width="800" height="1000" loading="lazy"><div><h2>ريحتها ${p.scent}</h2><p>الطبعة دي بتميّز كل القطع اللي بالريحة دي.</p></div></div>` : ""}
+<h2>معمولة من إيه</h2><dl>${candle ? html`${row("الشمع", "صويا وشمع عسل، طبيعي 100%.")}${row("الريحة", p.scent && `${p.scent}، زيوت عطرية طبيعية.`)}` : ""}
+${row(candle ? "الكوباية" : "الخامة", p.material)}${row("الوزن", p.weight_g && `${p.weight_g} جرام`)}${candle ? row("بتولع", p.burn_hours && `حوالي ${p.burn_hours} ساعة`) : ""}</dl>
+${candle ? html`<h2>من الشمعة للّوشن</h2><ol><li>سيبها والعة لحد ما السطح كله يسيح.</li><li>اطفيها، واستنى لحد ما الشمع يبقى دافي مش سخن.</li><li>جرّبه على حتة صغيرة الأول، وبعدها ادهن.</li></ol>
+<h2>ولما تخلص</h2><p>نضّف الكوباية وخليها لوردة ناشفة أو حاجاتك الصغيرة.</p><p><a href="/safety">إزاي تستخدم الشمعة بأمان</a></p>` : ""}</div></article>
+${more.length ? html`<section class="wrap more"><h2>قطع تانية</h2><ul class="grid">${more.map(card)}</ul></section>` : ""}
+${p.stock > 0 ? html`<div class="bar"><div><span data-bar-name>${p.name}</span><b data-bar-sum>${money(p.price)}</b></div>${addButton(p)}</div>` : ""}`, { demo: !!p.is_sample }));
 });
 
 shop.get("/cart", async (c) => {
   const [ps, rates] = await Promise.all([
-    activeProducts(c.env.DB),
-    c.env.DB.prepare("SELECT * FROM shipping_rates WHERE fee IS NOT NULL ORDER BY sort").all<Rate>(),
+    activeProducts(c.env.DB), shippingRates(c.env.DB),
   ]);
   const siteKey = c.env.TURNSTILE_SITE_KEY;
   return c.html(shopPage("السلة", html`<div class="wrap checkout"><h1>السلة</h1>
 <noscript><p>الطلب محتاج JavaScript. فعّلها في المتصفح وحدّث الصفحة.</p></noscript>
 <p class="error" role="alert" data-notice></p>
-<p data-empty hidden>السلة فاضية. <a href="/#candles">اختار شمعة</a></p>
-<div class="cols" data-filled hidden><section aria-label="الشموع المختارة"><ul class="lines" data-lines></ul>
-<dl class="sum"><div><dt>الشموع</dt><dd data-subtotal></dd></div><div><dt>الشحن</dt><dd data-shipping></dd></div>
+<p data-empty hidden>السلة لسه فاضية. <a href="/#candles">اختار قطعة تعجبك</a> وهتلاقيها هنا.</p>
+<div class="cols" data-filled hidden><section aria-label="القطع المختارة"><ul class="lines" data-lines></ul>
+<dl class="sum"><div><dt>تمن القطع</dt><dd data-subtotal></dd></div><div><dt>الشحن</dt><dd data-shipping></dd></div>
 <div class="total"><dt>الإجمالي</dt><dd data-total></dd></div></dl></section>
 <form data-order><h2>هنوصّلها فين؟</h2>
 <label>الاسم<input name="name" autocomplete="name" required minlength="2" maxlength="80"></label>
 <label>الموبايل<input name="phone" type="tel" inputmode="tel" autocomplete="tel" dir="ltr" required placeholder="01xxxxxxxxx"></label>
 <label>المحافظة<select name="governorate" required><option value="">اختار</option>
-${rates.results.map((r) => html`<option data-fee="${r.fee}">${r.governorate}</option>`)}</select></label>
+${rateOptions(rates)}</select></label>
 <label>العنوان بالتفصيل<textarea name="address" rows="3" autocomplete="street-address" required minlength="10" maxlength="400" placeholder="المنطقة، الشارع، رقم العمارة والشقة"></textarea></label>
 <label>ملاحظات (اختياري)<textarea name="notes" rows="2" maxlength="400"></textarea></label>
 ${siteKey ? html`<div class="cf-turnstile" data-sitekey="${siteKey}" data-language="ar-eg"></div>` : ""}
@@ -118,10 +136,13 @@ ${siteKey ? html`<div class="cf-turnstile" data-sitekey="${siteKey}" data-langua
 
 shop.get("/api/catalog", async (c) => {
   const [ps, rates] = await Promise.all([
-    activeProducts(c.env.DB),
-    c.env.DB.prepare("SELECT governorate, fee FROM shipping_rates WHERE fee IS NOT NULL ORDER BY sort").all<Rate>(),
+    activeProducts(c.env.DB), shippingRates(c.env.DB),
   ]);
-  return c.json({ products: ps.map(({ id, name, price, stock }) => ({ id, name, price, stock })), rates: rates.results }, 200, { "cache-control": "no-store" });
+  const image = (p: Product) => p.image_key ? `/img/${p.image_key}` : PRINTS[p.scent] ? `/art/print-${PRINTS[p.scent]}.webp` : null;
+  return c.json({
+    products: ps.map((p) => ({ id: p.id, name: p.name, price: p.price, stock: p.stock, slug: p.slug, scent: p.scent === DECOR ? "قطعة ديكور" : p.scent, image: image(p) })),
+    rates: rates.map(({ governorate, fee }) => ({ governorate, fee })),
+  }, 200, { "cache-control": "no-store" });
 });
 
 shop.post("/api/orders", async (c) => {

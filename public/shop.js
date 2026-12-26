@@ -5,6 +5,7 @@ const $ = (s) => document.querySelector(s);
 const money = (n) => `${n.toLocaleString("en-US")} جنيه`;
 const MAX = 20;
 let cart = read("athr-cart", {});
+let quantity = 1;
 
 function showCount() {
   const n = Object.values(cart).reduce((a, b) => a + b, 0);
@@ -25,8 +26,16 @@ document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-add]");
   if (!b) return;
   cart = read("athr-cart", {});
-  cart[b.dataset.add] = Math.min((cart[b.dataset.add] ?? 0) + 1, MAX);
-  toast(write("athr-cart", cart) ? `${b.dataset.name} اتضافت للسلة` : "المتصفح مانع حفظ السلة. جرّب من غير وضع التصفح الخاص.");
+  const { add: id, name, stock } = b.dataset;
+  const had = cart[id] ?? 0;
+  // The chosen quantity belongs to this page's piece, not to the other pieces below it.
+  const asked = b.closest(".add, .bar") ? quantity : 1;
+  const added = Math.min(asked, Math.min(Number(stock), MAX) - had);
+  if (added <= 0) return toast(`${name}: كل المتاح في السلة خلاص`);
+  cart[id] = had + added;
+  const some = added > 1 ? `${name} × ${added}` : name;
+  toast(!write("athr-cart", cart) ? "المتصفح مانع حفظ السلة. جرّب من غير وضع التصفح الخاص."
+    : added < asked ? `ضفنا ${added} بس من ${name}، ده كل المتاح` : `${some} اتضافت للسلة`);
   showCount();
 });
 
@@ -80,6 +89,35 @@ addEventListener("popstate", () => {
   if ($("[data-part]") && location.pathname + location.search !== shownUrl) showPieces(new URL(location.href));
 });
 
+const pieceEl = $("[data-piece]");
+if (pieceEl) {
+  const price = Number(pieceEl.dataset.price);
+  const max = Math.min(Number(pieceEl.dataset.max), MAX);
+  const gov = $("[data-gov]");
+  const drawPiece = () => {
+    if ($("[data-n]")) $("[data-n]").textContent = quantity;
+    for (const b of document.querySelectorAll("[data-q]")) b.setAttribute("aria-disabled", b.dataset.q === "1" ? quantity >= max : quantity <= 1);
+    $("[data-sum]").textContent = money(price) + (quantity > 1 ? `، والـ ${quantity} بـ ${money(price * quantity)}` : "");
+    if ($(".bar")) {
+      $("[data-bar-name]").textContent = $(".info h1").textContent + (quantity > 1 ? ` × ${quantity}` : "");
+      $("[data-bar-sum]").textContent = money(price * quantity);
+    }
+    if (!gov) return;
+    const fee = gov.selectedOptions[0]?.dataset.fee;
+    $("[data-fee-text]").textContent = fee === undefined ? "" : `الشحن ${money(Number(fee))}. الإجمالي ${money(price * quantity + Number(fee))}.`;
+  };
+  for (const b of document.querySelectorAll("[data-q]")) b.onclick = () => {
+    quantity = Math.max(1, Math.min(quantity + Number(b.dataset.q), max));
+    drawPiece();
+  };
+  if (gov) {
+    gov.value = read("athr-gov", "");
+    if (!gov.value) gov.value = "";
+    gov.onchange = () => { write("athr-gov", gov.value); drawPiece(); };
+  }
+  drawPiece();
+}
+
 const form = $("[data-order]");
 // The cart can change in another tab, or while this page sits behind the back button.
 let refresh = () => { cart = read("athr-cart", {}); showCount(); };
@@ -112,7 +150,7 @@ function checkout() {
     }
     if (changed) write("athr-cart", cart);
 
-    const chosen = form.governorate.value;
+    const chosen = form.governorate.value || read("athr-gov", "");
     form.governorate.replaceChildren(new Option("اختار", ""), ...data.rates.map((r) => {
       const o = new Option(r.governorate, r.governorate);
       o.dataset.fee = r.fee;
@@ -161,8 +199,14 @@ function checkout() {
       };
       const li = document.createElement("li");
       const qty = make("div", { className: "qty" });
-      qty.append(step("زوّد", "+", 1, cart[p.id] >= Math.min(p.stock, MAX)), make("span", { className: "n", textContent: cart[p.id] }), step("قلّل", "−", -1, false));
-      li.append(make("span", { textContent: p.name }), qty, make("b", { textContent: money(p.price * cart[p.id]) }));
+      qty.append(step(cart[p.id] > 1 ? "قلّل" : "شيل", "−", -1, false), make("span", { className: "n", textContent: cart[p.id] }), step("زوّد", "+", 1, cart[p.id] >= Math.min(p.stock, MAX)));
+      const pic = make("div", { className: "thumb" });
+      if (p.image) pic.append(make("img", { src: p.image, alt: "", width: 84, height: 100 }));
+      const name = make("h2", {});
+      name.append(make("a", { href: `/candles/${encodeURIComponent(p.slug)}`, textContent: p.name }));
+      const text = make("div", { className: "what" });
+      text.append(name, make("p", { className: "scent", textContent: p.scent }));
+      li.append(pic, text, qty, make("b", { textContent: money(p.price * cart[p.id]) }));
       return li;
     }));
     drawTotals();
@@ -226,7 +270,7 @@ function checkout() {
     window.turnstile?.reset();
   }
 
-  form.governorate.onchange = drawTotals;
+  form.governorate.onchange = () => { write("athr-gov", form.governorate.value); drawTotals(); };
   form.onsubmit = async (e) => {
     e.preventDefault();
     if (sending) return;
