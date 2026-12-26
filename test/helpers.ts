@@ -1,11 +1,11 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { getPlatformProxy } from "wrangler";
 import type { Env } from "../src/types.ts";
 
 /** A throwaway local database and file store with the real schema. */
 export async function testEnv() {
   const proxy = await getPlatformProxy<Env>({ persist: false });
-  const sql = readFileSync("migrations/0001_init.sql", "utf8").replace(/--.*$/gm, "");
+  const sql = readdirSync("migrations").sort().map((f) => readFileSync(`migrations/${f}`, "utf8")).join("\n").replace(/--.*$/gm, "");
   for (const s of sql.split(";").map((x) => x.trim()).filter(Boolean)) await proxy.env.DB.prepare(s).run();
   return proxy;
 }

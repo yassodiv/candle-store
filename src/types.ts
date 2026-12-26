@@ -12,10 +12,17 @@ export type Env = {
   TELEGRAM_CHAT_ID?: string;
 };
 
+/** The owner fixes one scent per piece. DECOR is a piece without a candle. */
+export const DECOR = "ديكور";
+export const SCENTS = ["التوت البري", "التوت المسكّر", "الفانيليا", "الورد", "العود", DECOR];
+export const MATERIALS = ["كونكريت", "ريزن"];
+export const INCLUDES = ["غطا", "طبق", "كوستر"];
+
 export type Product = {
   id: number; slug: string; name: string; scent: string; description: string;
   weight_g: number | null; burn_hours: number | null; price: number; stock: number;
   color: string; image_key: string | null; active: number; is_sample: number;
+  material: string; includes: string;
 };
 
 export type Status = "new" | "confirmed" | "shipped" | "delivered" | "cancelled" | "returned";

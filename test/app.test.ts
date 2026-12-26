@@ -68,7 +68,7 @@ test("a form posted from another site is refused", async () => {
 
 test("the owner can add a candle with a photo and change it", async () => {
   const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3])], "a.png");
-  const add = await form("/admin/products/new", { name: "ياسمين", price: "٢٠٠", stock: "4", color: "#ffffff", active: "1", image: png });
+  const add = await form("/admin/products/new", { name: "ياسمين", scent: "الورد", price: "٢٠٠", stock: "4", color: "#ffffff", active: "1", image: png });
   assert.equal(add.status, 303);
   const p = (await env.DB.prepare("SELECT * FROM products WHERE name = 'ياسمين'").first<Record<string, any>>())!;
   assert.deepEqual([p.price, p.stock, p.active], [200, 4, 1]);
@@ -76,16 +76,30 @@ test("the owner can add a candle with a photo and change it", async () => {
   assert.equal(img.headers.get("content-type"), "image/png");
   await img.arrayBuffer();
   assert.equal((await call(`/candles/${encodeURIComponent(p.slug)}`)).status, 200);
-  assert.equal((await form(`/admin/products/${p.id}`, { name: "ياسمين", price: "210", stock: "-1" })).status, 303);
+  assert.equal((await form(`/admin/products/${p.id}`, { name: "ياسمين", scent: "الورد", price: "210", stock: "-1" })).status, 303);
   const q = (await env.DB.prepare("SELECT * FROM products WHERE id = ?").bind(p.id).first<Record<string, any>>())!;
   assert.deepEqual([q.price, q.stock, q.active, q.image_key], [210, 3, 0, p.image_key]);
 });
 
 test("wrong product data and fake images are refused", async () => {
   const bad = new File(["<svg onload=alert(1)>"], "a.png", { type: "image/png" });
-  for (const over of [{ price: "0" }, { price: "abc" }, { name: "" }, { stock: "-99" }, { image: bad }] as Record<string, string | File>[]) {
-    assert.equal((await form("/admin/products/1", { name: "x", price: "10", stock: "0", ...over })).status, 400);
+  for (const over of [{ price: "0" }, { price: "abc" }, { name: "" }, { stock: "-99" }, { image: bad }, { scent: "" }, { scent: "نعناع" }, { material: "زجاج" }, { includes: "شنطة" }] as Record<string, string | File>[]) {
+    assert.equal((await form("/admin/products/1", { name: "x", scent: "العود", price: "10", stock: "0", ...over })).status, 400, JSON.stringify(over));
   }
+});
+
+test("a piece keeps its scent, material and what comes with it", async () => {
+  const f = new FormData();
+  for (const [k, v] of [["token", crypto.randomUUID()], ["name", "الكحلي"], ["price", "450"], ["scent", "الورد"], ["material", "كونكريت"], ["includes", "طبق"], ["includes", "غطا"]] as const) f.append(k, v);
+  assert.equal((await call("/admin/products/new", { method: "POST", body: f, headers: { origin: "http://localhost" } })).status, 303);
+  const p = (await env.DB.prepare("SELECT * FROM products WHERE name = 'الكحلي'").first<Record<string, any>>())!;
+  assert.deepEqual([p.scent, p.material, p.includes], ["الورد", "كونكريت", "غطا، طبق"]);
+  const page = await (await call(`/admin/products/${p.id}`)).text();
+  assert.ok(page.includes("<option selected>الورد") && page.includes("<option selected>كونكريت"));
+  assert.ok(page.includes('value="غطا" checked') && page.includes('value="طبق" checked') && !page.includes('value="كوستر" checked'));
+  assert.equal((await form(`/admin/products/${p.id}`, { name: "الكحلي", scent: "ديكور", price: "450" })).status, 303);
+  const q = (await env.DB.prepare("SELECT * FROM products WHERE id = ?").bind(p.id).first<Record<string, any>>())!;
+  assert.deepEqual([q.scent, q.material, q.includes], ["ديكور", "", ""]);
 });
 
 test("backups are saved but cannot be downloaded from the site", async () => {
@@ -95,18 +109,19 @@ test("backups are saved but cannot be downloaded from the site", async () => {
 });
 
 test("pressing save twice changes the stock once and adds one candle", async () => {
-  const again = { name: "فانيليا", price: "250", stock: "10", token: crypto.randomUUID() };
+  const again = { name: "فانيليا", scent: "الفانيليا", price: "250", stock: "10", token: crypto.randomUUID() };
   assert.deepEqual((await Promise.all([form("/admin/products/1", again), form("/admin/products/1", again)])).map((r) => r.status), [303, 303]);
   assert.equal((await env.DB.prepare("SELECT stock FROM products WHERE id = 1").first<{ stock: number }>())!.stock, 15);
-  const add = { name: "جديدة", price: "100", stock: "1", token: crypto.randomUUID() };
+  const add = { name: "جديدة", scent: "العود", price: "100", stock: "1", token: crypto.randomUUID() };
   await form("/admin/products/new", add);
   await form("/admin/products/new", add);
   assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM products WHERE name = 'جديدة'").first<{ n: number }>())!.n, 1);
 });
 
 test("a mistake in a dashboard form keeps what was typed", async () => {
-  const product = await (await form("/admin/products/new", { name: "x", price: "250.5", stock: "20" })).text();
+  const product = await (await form("/admin/products/new", { name: "x", scent: "العود", material: "ريزن", includes: "طبق", price: "250.5", stock: "20" })).text();
   assert.ok(product.includes('value="250.5"') && product.includes('value="20"'));
+  assert.ok(product.includes('<option selected>العود') && product.includes('<option selected>ريزن') && product.includes('value="طبق" checked'));
   const res = await form("/admin/shipping", { القاهرة: "75.5", الجيزة: "65" });
   assert.equal(res.status, 400);
   const page = await res.text();

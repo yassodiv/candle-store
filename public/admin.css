@@ -22,8 +22,9 @@ dt{color:var(--dusk)}.stats dt{font-size:.85rem}.stats dd{font-size:1.5rem;font-
 .facts div{display:flex;justify-content:space-between;gap:20px;padding:10px 0;border-bottom:1px solid var(--line)}.facts dt{white-space:nowrap}.facts dd{overflow-wrap:anywhere;font-weight:500}.facts .total dt,.facts .total dd{font-weight:600;color:var(--night)}
 .actions{display:flex;flex-wrap:wrap;gap:12px;align-items:end;margin-top:12px}.actions form{display:grid;gap:8px}
 label{display:grid;gap:5px;font-weight:500}.check{display:flex;gap:8px;align-items:center;font-weight:400}.check input{width:20px;height:20px}
-input,textarea{font:400 1rem/1.5 "Readex Pro",Tahoma,sans-serif;color:inherit;width:100%;background:#fff;border:1px solid #7d8784;border-radius:3px;padding:9px 12px}input[type=color]{height:46px;padding:4px}
+input,textarea,select{font:400 1rem/1.5 "Readex Pro",Tahoma,sans-serif;color:inherit;width:100%;background:#fff;border:1px solid #7d8784;border-radius:3px;padding:9px 12px}input[type=color]{height:46px;padding:4px}
 .pair{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:end}.hint{color:var(--dusk)}
+fieldset{border:0;padding:0;margin:0;display:flex;flex-wrap:wrap;gap:8px 20px}legend{font-weight:500;margin-bottom:5px}
 .pic{background:radial-gradient(closest-side,#333a39,var(--night));border-radius:3px;overflow:hidden}.pic svg,.pic img{display:block;width:100%;height:auto;aspect-ratio:1;object-fit:cover}
 .rates{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px;align-items:end}.rates .btn{grid-column:1/-1;justify-self:start}.pager{display:flex;gap:16px}
 @media(max-width:760px){main{padding:20px 16px 48px}.bar{padding:8px 16px}.two,.edit{grid-template-columns:minmax(0,1fr)}}
