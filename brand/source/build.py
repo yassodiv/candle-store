@@ -10,26 +10,23 @@ from ribbon import *
 COAL,ASH,SMOKE,EMBER,WAX,WAX2,WAX3='#171a1a','#adb6b3','#e4e8e5','#ff7a3d','#f3eee4','#e9e2d4','#ddd4c3'
 OUT=pathlib.Path(__file__).resolve().parents[1]
 
-def R(K,w,sg,sig=30,trim=(0,0)):
-    # trim: length cut from each end after smoothing, so terminals keep their curvature
-    p=smooth(knots(K),sig);a,b=int(trim[0]/4),int(trim[1]/4)
-    return ribbon(p[a:len(p)-b],w,sg)
-def caret(ax,ay,lx,ly,rx,ry,w0,w1,bow):
-    # joined tha dots, handwritten like ٨: two slightly bowed legs sharing one round tip
-    leg=lambda x,y,s:ribbon(bez([(x,y),(x+(ax-x)*.42,y+(ay-y)*.26),(ax+s*bow,ay+(y-ay)*.36),(ax,ay)],None),[(0,w0),(.6,(w0+w1)/2+3),(1,w1)],8)
-    return leg(lx,ly,-1)+leg(rx,ry,1)
+# Drawn 2026-12-28 from the owner's sketch: open tha tooth, solid flame, joined dots (٨) cut out of the flame.
+rb=lambda K,w,sg=26:ribbon(knots(K),w,sg)
 def word():
-    alif=R([(628,96),(664,-20),(690,-150),(702,-300),(686,-455),(652,-600),(640,-735),(682,-856),(770,-936),(880,-960)],
-           [(0,60),(.30,114),(.62,94),(1,56)],16,45,(100,118))
-    tr=R([(440,-420),(482,-335),(510,-220),(504,-95),(424,-20),(330,-54),(262,-144),(184,-190),(104,-134),(68,10),(-4,136),(-112,192),(-240,150),(-320,40)],
-         [(0,60),(.17,106),(.35,80),(.50,88),(.71,116),(1,56)],34,26,(84,118))
-    ham=[R([(850,-1150),(782,-1206),(720,-1232),(660,-1204),(640,-1138),(674,-1078),(736,-1050),(800,-1050)],[(0,54),(.48,68),(1,54)],14,12,(84,64)),
-         R([(886,-1140),(826,-1084),(764,-1046),(690,-1024),(604,-1016),(520,-1024)],[(0,54),(.5,72),(1,54)],10,14,(80,84))]
-    return [alif,tr]+ham,caret(360,-742,262,-528,470,-516,60,74,10)
-def mark():
-    tr=R([(470,-400),(522,-312),(560,-205),(544,-72),(446,-6),(340,-58),(262,-160),(172,-212),(88,-150),(50,0),(-26,120),(-130,156),(-226,106),(-280,10)],
-         [(0,84),(.18,134),(.36,112),(.52,120),(.74,146),(1,78)],34,28,(96,100))
-    return [tr],caret(326,-800,180,-506,496,-488,90,112,14)
+    alif=rb([(790,716),(794,800),(804,900),(814,980),(832,1056)],[(0,44),(.45,56),(1,38)],14)
+    tr=rb([(712,884),(722,936),(702,996),(642,1030),(574,1004),(518,956),(460,942),(408,976),(362,1030),(302,1074),(236,1078),(180,1036)],
+          [(0,40),(.18,54),(.38,50),(.56,54),(.8,58),(1,34)],44)
+    ham=[rb([(806,570),(778,556),(752,572),(750,602),(774,618),(802,616)],[(0,24),(.5,30),(1,24)],14),
+         rb([(828,622),(796,642),(744,652)],[(0,22),(.5,30),(1,24)],8)]
+    return [alif,tr]+ham
+FIRE='M556 576C578 626 678 686 678 772C678 832 630 866 568 866C506 866 458 832 458 770C458 700 538 650 556 576Z'
+CUT='M522 816Q554 774 568 716Q582 774 614 816'
+def flame(w):
+    """flame outline with the ٨ (an even stroke of width w) cut out of it"""
+    c=pathops.Path(); parse_path(CUT,c.getPen(glyphSet=None)); c.stroke(w,pathops.LineCap.ROUND_CAP,pathops.LineJoin.ROUND_JOIN,4); c.convertConicsToQuads()
+    f=pathops.Path(); parse_path(FIRE,f.getPen(glyphSet=None))
+    r=pathops.op(f,c,pathops.PathOp.DIFFERENCE)
+    g=SVGPathPen(None,ntos=lambda v:f'{v:.1f}'.rstrip('0').rstrip('.')); r.draw(g); return g.getCommands(),r.bounds
 def blob(cx,cy,rx,ry,k,seed,n=220):
     q=[]
     for i in range(n):
@@ -47,8 +44,7 @@ def union(*ds):
     p.simplify(fix_winding=True,keep_starting_points=False)
     s=SVGPathPen(None,ntos=lambda v:f'{v:.1f}'.rstrip('0').rstrip('.')); p.draw(s); return s.getCommands(),p.bounds
 
-wp,wc=word(); WORD,wb=union(*wp); CARET,cb=union(wc)
-mp,mc=mark(); MARK,mb=union(*mp); MCAR,mcb=union(mc)
+WORD,wb=union(*word()); FLAME,cb=flame(36); ICON,ib=flame(42)
 LAT,lb=union(LATIN)
 box=lambda *b:(min(x[0] for x in b),min(x[1] for x in b),max(x[2] for x in b),max(x[3] for x in b))
 P=lambda c,d:f'<path fill="{c}" d="{d}"/>'
@@ -57,24 +53,25 @@ def pad(b,p): return b[0]-p,b[1]-p,b[2]-b[0]+2*p,b[3]-b[1]+2*p
 
 B=box(wb,cb)
 for n,a,e in[('logo-on-dark',SMOKE,EMBER),('logo-on-light',COAL,EMBER),('logo-black',COAL,COAL),('logo-white','#ffffff','#ffffff')]:
-    save(n,pad(B,70),P(a,WORD)+P(e,CARET))
+    save(n,pad(B,36),P(a,WORD)+P(e,FLAME))
 # Arabic + Athr lockup, Latin centred under the word
-s=.30; lx=(B[0]+B[2])/2-(lb[0]+lb[2])/2*s; ly=B[3]+90-lb[1]*s
+s=.17; lx=(B[0]+B[2])/2-(lb[0]+lb[2])/2*s; ly=B[3]+48-lb[1]*s
 for n,a,e in[('logo-athr-on-dark',SMOKE,EMBER),('logo-athr-on-light',COAL,EMBER)]:
-    save(n,pad((B[0],B[1],B[2],ly),70),P(a,WORD)+P(e,CARET)+f'<g transform="translate({lx:.1f} {ly:.1f}) scale({s})">'+P(a,LAT)+'</g>')
+    save(n,pad((B[0],B[1],B[2],ly),36),P(a,WORD)+P(e,FLAME)+f'<g transform="translate({lx:.1f} {ly:.1f}) scale({s})">'+P(a,LAT)+'</g>')
 # wax label
-h=640; k=h/1484; T=f'<g transform="translate({500-275*k:.1f} {620+520*k:.1f}) scale({k:.4f})">'
+k=.9; T=f'<g transform="translate({500-512*k:.1f} {625-826*k:.1f}) scale({k})">'
 L=[(WAX3,455,570,.055,1.0),(WAX2,418,528,.06,1.25),(WAX,378,484,.066,1.5)]
 pool=lambda c,rx,ry,q,sd,g=0:P(c,blob(500,625,rx+g,ry+g,q,sd))
 edge=blob(500,625,*L[0][1:])
-save('label-wax',(0,0,1000,1250),''.join(pool(*l) for l in L)+T+P(COAL,WORD)+P(EMBER,CARET)+'</g>')
-save('label-wax-black',(0,0,1000,1250),f'<path fill="none" stroke="{COAL}" stroke-width="10" d="{edge}"/>'+T+P(COAL,WORD+CARET)+'</g>')
+save('label-wax',(0,0,1000,1250),''.join(pool(*l) for l in L)+T+P(COAL,WORD)+P(EMBER,FLAME)+'</g>')
+save('label-wax-black',(0,0,1000,1250),f'<path fill="none" stroke="{COAL}" stroke-width="10" d="{edge}"/>'+T+P(COAL,WORD+FLAME)+'</g>')
 # printing: colour runs past the cut line, and the cut line is its own file
-save('label-wax-print-bleed',(-80,-60,1160,1370),pool(*L[0],45)+''.join(pool(*l) for l in L)+T+P(COAL,WORD)+P(EMBER,CARET)+'</g>')
+save('label-wax-print-bleed',(-80,-60,1160,1370),pool(*L[0],45)+''.join(pool(*l) for l in L)+T+P(COAL,WORD)+P(EMBER,FLAME)+'</g>')
 save('label-wax-cutline',(-80,-60,1160,1370),f'<path fill="none" stroke="#ff00ff" stroke-width="2" d="{edge}"/>')
-M=box(mb,mcb); q=1024*.76/max(M[2]-M[0],M[3]-M[1]); mk=f'<g transform="translate({512-(M[0]+M[2])/2*q:.1f} {512-(M[1]+M[3])/2*q:.1f}) scale({q:.4f})">'
-save('icon',(0,0,1024,1024),f'<rect width="1024" height="1024" rx="230" fill="{COAL}"/>'+mk+P(SMOKE,MARK)+P(EMBER,MCAR)+'</g>')
-save('icon-square',(0,0,1024,1024),f'<rect width="1024" height="1024" fill="{COAL}"/>'+mk+P(SMOKE,MARK)+P(EMBER,MCAR)+'</g>')
+# icon: the flame alone, the only part that survives 16 px. Profile: the wax label on coal.
+q=1024*.80/(ib[3]-ib[1]); mk=f'<g transform="translate({512-(ib[0]+ib[2])/2*q:.1f} {512-(ib[1]+ib[3])/2*q:.1f}) scale({q:.4f})">'
+save('icon',(0,0,1024,1024),f'<rect width="1024" height="1024" rx="230" fill="{COAL}"/>'+mk+P(EMBER,ICON)+'</g>')
+save('icon-square',(0,0,1024,1024),f'<rect width="1024" height="1024" fill="{COAL}"/><g transform="translate(132 37) scale(.76)">'+''.join(pool(*l) for l in L)+T+P(COAL,WORD)+P(EMBER,FLAME)+'</g></g>')
 
 EDGE=r'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
 def png(n,h,name=None):
@@ -82,7 +79,7 @@ def png(n,h,name=None):
     w=round(h*vb[2]/vb[3])
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
         t=pathlib.Path(t); (t/'p.html').write_text(f'<body style="margin:0;background:transparent"><img src="{(OUT/f"{n}.svg").as_uri()}" style="display:block;width:{w}px;height:{h}px">')
-        subprocess.run([EDGE,'--headless=new','--disable-gpu','--hide-scrollbars','--allow-file-access-from-files','--default-background-color=00000000',f'--user-data-dir={t/"u"}',f'--window-size={max(w,600)},{h}',f'--screenshot={t/"s.png"}',(t/'p.html').as_uri()],capture_output=True,timeout=90)
+        subprocess.run([EDGE,'--headless=new','--force-high-performance-gpu','--hide-scrollbars','--allow-file-access-from-files','--default-background-color=00000000',f'--user-data-dir={t/"u"}',f'--window-size={max(w,600)},{h}',f'--screenshot={t/"s.png"}',(t/'p.html').as_uri()],capture_output=True,timeout=90)
         im=Image.open(t/'s.png').convert('RGBA').crop((0,0,w,h)); im.load()
     im.save(OUT/'png'/f'{name or n}.png',optimize=True); return im
 if __name__=='__main__':

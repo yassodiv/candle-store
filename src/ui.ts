@@ -3,7 +3,7 @@ import type { Product, Status } from "./types.ts";
 
 export const BRAND = "أثر";
 
-export const wordmark = () => html`<img class="wordmark" src="/logo.svg" alt="${BRAND}" width="1276" height="1630">`;
+export const wordmark = () => html`<img class="wordmark" src="/logo.svg" alt="${BRAND}" width="760" height="636">`;
 
 /** A candle that has just been put out, in a 300x380 box. `tint` is any CSS colour. */
 function vessel(id: string, tint: string, label: string) {
