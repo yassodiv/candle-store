@@ -84,7 +84,7 @@ test("the owner can add a candle with a photo and change it", async () => {
 
 test("wrong product data and fake images are refused", async () => {
   const bad = new File(["<svg onload=alert(1)>"], "a.png", { type: "image/png" });
-  for (const over of [{ price: "0" }, { price: "abc" }, { name: "" }, { stock: "-99" }, { image: bad }, { scent: "" }, { scent: "نعناع" }, { material: "زجاج" }, { includes: "شنطة" }] as Record<string, string | File>[]) {
+  for (const over of [{ price: "0" }, { price: "abc" }, { name: "" }, { stock: "-99" }, { image: bad }, { scent: "" }, { scent: "نعناع" }, { material: "خشب" }, { includes: "شنطة" }] as Record<string, string | File>[]) {
     assert.equal((await form("/admin/products/1", { name: "x", scent: "العود", price: "10", stock: "0", ...over })).status, 400, JSON.stringify(over));
   }
 });
@@ -101,6 +101,19 @@ test("a piece keeps its scent, material and what comes with it", async () => {
   assert.equal((await form(`/admin/products/${p.id}`, { name: "الكحلي", scent: "ديكور", price: "450" })).status, 303);
   const q = (await env.DB.prepare("SELECT * FROM products WHERE id = ?").bind(p.id).first<Record<string, any>>())!;
   assert.deepEqual([q.scent, q.material, q.includes], ["ديكور", "", ""]);
+});
+
+test("glass, a card, size, wick and preparation time can be set and changed from the dashboard", async () => {
+  const f = { name: "روك", scent: "العود", price: "499", stock: "2", material: "زجاج", includes: "كارت", size: "8 × 9 سم", wick: "فتيل قطن واحد", ready_in: "من يومين لأسبوع", active: "1" };
+  assert.equal((await form("/admin/products/new", f)).status, 303);
+  const p = (await env.DB.prepare("SELECT * FROM products WHERE name = 'روك'").first<Record<string, any>>())!;
+  assert.deepEqual([p.material, p.includes, p.size, p.wick, p.ready_in], ["زجاج", "كارت", "8 × 9 سم", "فتيل قطن واحد", "من يومين لأسبوع"]);
+  const shown = await piece(p.slug);
+  for (const part of ["<dt>الكوباية</dt><dd>زجاج</dd>", "<dt>المقاس</dt><dd>8 × 9 سم</dd>", "<dt>الفتيل</dt><dd>فتيل قطن واحد</dd>", "<dt>التجهيز</dt><dd>من يومين لأسبوع</dd>"]) assert.ok(shown.includes(part), part);
+  assert.equal((await form(`/admin/products/${p.id}`, { ...f, stock: "0", size: "10 × 10 سم", wick: "" })).status, 303);
+  const edit = await (await call(`/admin/products/${p.id}`)).text();
+  assert.ok(edit.includes('value="10 × 10 سم"') && edit.includes('value="من يومين لأسبوع"') && !edit.includes('value="فتيل قطن واحد"'));
+  assert.ok(!(await piece(p.slug)).includes("<dt>الفتيل</dt>"));
 });
 
 test("backups are saved but cannot be downloaded from the site", async () => {

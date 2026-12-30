@@ -66,7 +66,7 @@ const STORY = html`<section class="after"><div class="wrap"><h2>بعد ما تن
 <li><div class="im"><img class="high" src="/art/trace-home.jpg" alt="فازة وردي فيها زهور مجففة" width="853" height="1138" loading="lazy"></div><h3>في بيتك</h3><p>الكوباية الفاضية تبقى مكان لوردة ناشفة أو حاجاتك الصغيرة.</p></li></ul></div></section>
 <section class="mat" id="materials"><img src="/art/print-dry.webp" alt="" width="800" height="1000" loading="lazy"><div class="copy"><h2>جوه طبيعي،<br>وبره مصبوب بالإيد</h2>
 <h3>اللي بيتحرق</h3><dl><div><dt>الشمع</dt><dd>صويا وشمع عسل، طبيعي 100%.</dd></div><div><dt>الريحة</dt><dd>زيوت عطرية طبيعية.</dd></div><div><dt>الفتيل</dt><dd>خامة طبيعية.</dd></div></dl>
-<h3>اللي بيفضل</h3><dl><div><dt>الكوباية</dt><dd>كونكريت أو ريزن، حسب القطعة.</dd></div><div><dt>الكوستر</dt><dd>بنصبّه بإيدينا كمان، عشان يكمّل القطعة.</dd></div></dl></div></section>
+<h3>اللي بيفضل</h3><dl><div><dt>الكوباية</dt><dd>كونكريت أو ريزن مصبوبين بالإيد، أو زجاج، حسب القطعة.</dd></div><div><dt>الكوستر</dt><dd>بنصبّه بإيدينا كمان، عشان يكمّل القطعة.</dd></div></dl></div></section>
 <section class="wrap faq" id="questions"><h2>قبل ما تطلب</h2><div>
 <div><h3>بدفع إزاي؟</h3><p>عند الاستلام. هنكلمك نأكد الطلب قبل الشحن.</p></div>
 <div><h3>الشحن بكام؟</h3><p>حسب المحافظة. بتختارها في صفحة القطعة أو في السلة، والسعر بيظهرلك قبل ما تأكد الطلب.</p></div>
@@ -142,7 +142,7 @@ ${p.stock > 0 && p.stock <= 3 ? html`<p class="low">${p.stock === 1 ? "فاضل 
 ${rates.length ? html`<div class="ship"><label for="gov">الشحن لحد فين؟</label><select id="gov" data-gov><option value="">اختار المحافظة</option>${rateOptions(rates)}</select><p class="fee" role="status" data-fee-text></p></div>` : ""}
 ${candle && PRINTS[p.scent] ? html`<div class="print"><img src="/art/print-${PRINTS[p.scent]}.webp" alt="" width="800" height="1000" loading="lazy"><div><h2>ريحتها ${p.scent}</h2><p>الطبعة دي بتميّز كل القطع اللي بالريحة دي.</p></div></div>` : ""}
 <h2>معمولة من إيه</h2><dl>${candle ? html`${row("الشمع", "صويا وشمع عسل، طبيعي 100%.")}${row("الريحة", p.scent && `${p.scent}، زيوت عطرية طبيعية.`)}` : ""}
-${row(candle ? "الكوباية" : "الخامة", p.material)}${row("الوزن", p.weight_g && `${p.weight_g} جرام`)}${candle ? row("بتولع", p.burn_hours && `حوالي ${p.burn_hours} ساعة`) : ""}</dl>
+${row(candle ? "الكوباية" : "الخامة", p.material)}${row("المقاس", p.size)}${row("الوزن", p.weight_g && `${p.weight_g} جرام`)}${candle ? row("الفتيل", p.wick) : ""}${candle ? row("بتولع", p.burn_hours && `حوالي ${p.burn_hours} ساعة`) : ""}${row("التجهيز", p.ready_in)}</dl>
 ${candle ? html`<h2>من الشمعة للّوشن</h2><ol><li>سيبها والعة لحد ما السطح كله يسيح.</li><li>اطفيها، واستنى لحد ما الشمع يبقى دافي مش سخن.</li><li>جرّبه على حتة صغيرة الأول، وبعدها ادهن.</li></ol>
 <h2>ولما تخلص</h2><p>نضّف الكوباية وخليها لوردة ناشفة أو حاجاتك الصغيرة.</p><p><a href="/safety">إزاي تستخدم الشمعة بأمان</a></p>` : ""}</div></article>
 ${more.length ? html`<section class="wrap more"><h2>قطع تانية</h2><ul class="grid">${more.map(card)}</ul></section>` : ""}

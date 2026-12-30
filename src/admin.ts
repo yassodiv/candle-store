@@ -130,7 +130,7 @@ ${results.map((p) => html`<tr><td><a href="/admin/products/${p.id}">${p.name}</a
 </tbody></table></div>` : html`<p>لسه مفيش شموع. ضيف أول واحدة.</p>`}`));
 });
 
-const blank: Product = { id: 0, slug: "", name: "", scent: "", description: "", weight_g: null, burn_hours: null, price: 0, stock: 0, color: "#e8c56b", image_key: null, active: 1, is_sample: 0, material: "", includes: "" };
+const blank: Product = { id: 0, slug: "", name: "", scent: "", description: "", weight_g: null, burn_hours: null, price: 0, stock: 0, color: "#e8c56b", image_key: null, active: 1, is_sample: 0, material: "", includes: "", size: "", wick: "", ready_in: "" };
 
 type Raw = { price: string; stock: string; weight_g: string; burn_hours: string };
 const rawOf = (p: Product): Raw => ({ price: String(p.price || ""), stock: "0", weight_g: String(p.weight_g ?? ""), burn_hours: String(p.burn_hours ?? "") });
@@ -151,6 +151,10 @@ const productForm = (p: Product, error = "", raw = rawOf(p)) => adminPage(p.id ?
 ${p.id ? html`<p class="hint">المتاح دلوقتي: ${p.stock}</p>` : ""}
 <div class="pair"><label>الوزن بالجرام<input name="weight_g" inputmode="numeric" value="${raw.weight_g}"></label>
 <label>ساعات الاحتراق<input name="burn_hours" inputmode="numeric" value="${raw.burn_hours}"></label></div>
+<div class="pair"><label>المقاس<input name="size" maxlength="60" placeholder="8 × 7 سم" value="${p.size}"></label>
+<label>الفتيل<input name="wick" maxlength="60" placeholder="فتيل قطن واحد" value="${p.wick}"></label></div>
+<label>مدة التجهيز<input name="ready_in" maxlength="60" placeholder="من يومين لأسبوع" value="${p.ready_in}"></label>
+<p class="hint">أي خانة تسيبها فاضية مش هتظهر في الموقع.</p>
 <label class="check"><input type="checkbox" name="active" value="1" ${p.active ? "checked" : ""}> ظاهرة في الموقع</label>
 ${p.is_sample ? html`<label class="check"><input type="checkbox" name="is_sample" value="1" checked> بيانات تجريبية</label>` : ""}
 <button class="btn">احفظ</button></div>
@@ -179,6 +183,7 @@ async function saveProduct(c: C, old: Product) {
   const p: Product = {
     ...old, name: text("name", 60), scent: text("scent", 100), material: text("material", 20),
     includes: INCLUDES.filter((v) => chosen.includes(v)).join("، "), description: text("description", 2000),
+    size: text("size", 60), wick: text("wick", 60), ready_in: text("ready_in", 60),
     price: price || 0, weight_g: weight || null, burn_hours: burn || null, color: /^#[0-9a-f]{6}$/i.test(color) ? color : old.color,
     active: f.get("active") ? 1 : 0, is_sample: f.get("is_sample") ? 1 : 0,
   };
@@ -210,15 +215,15 @@ async function saveProduct(c: C, old: Product) {
     db.prepare("DELETE FROM form_tokens WHERE at < ?").bind(Date.now() - 86_400_000),
     db.prepare("INSERT INTO form_tokens (token, at) VALUES (?, ?)").bind(token, Date.now()),
   ];
-  const values = [p.name, p.scent, p.description, p.weight_g, p.burn_hours, p.price, p.color, p.image_key, p.active, p.is_sample, p.material, p.includes];
+  const values = [p.name, p.scent, p.description, p.weight_g, p.burn_hours, p.price, p.color, p.image_key, p.active, p.is_sample, p.material, p.includes, p.size, p.wick, p.ready_in];
   let save: D1PreparedStatement;
   if (old.id) {
     // Stock is changed by a difference, so an order that arrives while this form is open is not lost.
-    save = db.prepare(`UPDATE products SET name=?, scent=?, description=?, weight_g=?, burn_hours=?, price=?, color=?, image_key=?, active=?, is_sample=?, material=?, includes=?, stock = stock + ? WHERE id = ?`)
+    save = db.prepare(`UPDATE products SET name=?, scent=?, description=?, weight_g=?, burn_hours=?, price=?, color=?, image_key=?, active=?, is_sample=?, material=?, includes=?, size=?, wick=?, ready_in=?, stock = stock + ? WHERE id = ?`)
       .bind(...values, delta, old.id);
   } else {
     const slug = `${p.name.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "")}-${crypto.randomUUID().slice(0, 4)}`;
-    save = db.prepare(`INSERT INTO products (name,scent,description,weight_g,burn_hours,price,color,image_key,active,is_sample,material,includes,stock,slug,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    save = db.prepare(`INSERT INTO products (name,scent,description,weight_g,burn_hours,price,color,image_key,active,is_sample,material,includes,size,wick,ready_in,stock,slug,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .bind(...values, delta, slug, Date.now());
   }
   try {

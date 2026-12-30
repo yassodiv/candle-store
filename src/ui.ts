@@ -75,7 +75,7 @@ ${opts.demo ? html`<p class="demo">نسخة تجريبية: المنتجات و�
 <button class="menu" type="button" aria-expanded="false" aria-controls="links">القايمة</button></header>
 <main id="main">${main}</main>
 <footer><p class="motto">الشمعة تنطفي، <b>والأثر يفضل</b></p>
-<p>أثر شموع معمولة بالإيد من الصويا وشمع العسل. حتى الكوباية والكوستر بنصبّهم بإيدينا.</p>
+<p>أثر شموع معمولة بالإيد من الصويا وشمع العسل. وكوبايات الكونكريت والكوسترات بنصبّها بإيدينا كمان.</p>
 <nav aria-label="معلومات"><a href="/#candles">القطع</a><a href="/#materials">خاماتنا</a><a href="/#questions">قبل ما تطلب</a><a href="/about">عن أثر</a><a href="/safety">أمان الشموع</a><a href="/shipping">الشحن والاسترجاع</a><a href="/privacy">الخصوصية</a></nav></footer>
 <p class="toast" role="status" data-toast></p>
 <script src="/shop.js" defer></script>${opts.script ?? ""}
