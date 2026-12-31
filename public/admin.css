@@ -27,4 +27,5 @@ input,textarea,select{font:400 1rem/1.5 "Readex Pro",Tahoma,sans-serif;color:inh
 fieldset{border:0;padding:0;margin:0;display:flex;flex-wrap:wrap;gap:8px 20px}legend{font-weight:500;margin-bottom:5px}
 .pic{background:radial-gradient(closest-side,#333a39,var(--night));border-radius:3px;overflow:hidden}.pic svg,.pic img{display:block;width:100%;height:auto;aspect-ratio:1;object-fit:cover}
 .rates{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px;align-items:end}.rates .btn{grid-column:1/-1;justify-self:start}.pager{display:flex;gap:16px}
+.choice{display:block;color:var(--night)}.choices section{display:grid;gap:10px}.choices .btn{grid-column:1/-1;justify-self:start}.swatch{display:flex;gap:14px;align-items:end;justify-content:space-between}.swatch input[type=color]{width:64px;flex:none}.swatch label:not(.check){flex:1}
 @media(max-width:760px){main{padding:20px 16px 48px}.bar{padding:8px 16px}.two,.edit{grid-template-columns:minmax(0,1fr)}}

@@ -1,4 +1,5 @@
-import type { Env } from "./types.ts";
+import { choiceText } from "./types.ts";
+import type { Env, OrderItem } from "./types.ts";
 
 export async function sha256(s: string): Promise<string> {
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
@@ -35,12 +36,14 @@ export async function notifyOwner(env: Env, id: number, origin: string): Promise
   try {
     const order = await env.DB.prepare("SELECT id, total FROM orders WHERE id = ? AND notified_at IS NULL").bind(id).first<{ id: number; total: number }>();
     if (!order) return;
+    const { results: items } = await env.DB.prepare("SELECT * FROM order_items WHERE order_id = ?").bind(id).all<OrderItem>();
+    const lines = items.map((i) => [`${i.name} × ${i.qty}`, choiceText(i)].filter(Boolean).join("، ")).join("\n");
     const res = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         chat_id: env.TELEGRAM_CHAT_ID,
-        text: `طلب جديد #${order.id}\nالإجمالي: ${order.total} جنيه\n${env.SITE_URL || origin}/admin/orders/${order.id}`,
+        text: `طلب جديد #${order.id}\n${lines}\nالإجمالي: ${order.total} جنيه\n${env.SITE_URL || origin}/admin/orders/${order.id}`,
       }),
     });
     if (res.ok) await env.DB.prepare("UPDATE orders SET notified_at = ? WHERE id = ?").bind(Date.now(), id).run();
@@ -61,7 +64,7 @@ export async function resendAlerts(env: Env, now = Date.now()): Promise<void> {
 const KEEP_DAYS = 30;
 
 export async function backup(env: Env, now = new Date()): Promise<string> {
-  const tables = ["products", "shipping_rates", "orders", "order_items"];
+  const tables = ["products", "shipping_rates", "orders", "order_items", "choices"];
   const rows = await env.DB.batch(tables.map((t) => env.DB.prepare(`SELECT * FROM ${t}`)));
   const data = Object.fromEntries(tables.map((t, i) => [t, rows[i]!.results]));
   const key = `backups/${now.toISOString().slice(0, 10)}.json`;

@@ -12,9 +12,8 @@ export type Env = {
   TELEGRAM_CHAT_ID?: string;
 };
 
-/** The owner fixes one scent per piece. DECOR is a piece without a candle. */
+/** Stands in the place of a scent for a piece without a candle. The real scents are in the choices table. */
 export const DECOR = "ديكور";
-export const SCENTS = ["التوت البري", "التوت المسكّر", "الفانيليا", "الورد", "العود", DECOR];
 export const MATERIALS = ["كونكريت", "ريزن", "زجاج"];
 export const INCLUDES = ["غطا", "طبق", "كوستر", "كارت"];
 
@@ -22,7 +21,7 @@ export type Product = {
   id: number; slug: string; name: string; scent: string; description: string;
   weight_g: number | null; burn_hours: number | null; price: number; stock: number;
   color: string; image_key: string | null; active: number; is_sample: number;
-  material: string; includes: string; size: string; wick: string; ready_in: string;
+  material: string; includes: string; size: string; wick: string; ready_in: string; made_to_order: number;
 };
 
 export type Status = "new" | "confirmed" | "shipped" | "delivered" | "cancelled" | "returned";
@@ -33,5 +32,14 @@ export type Order = {
   created_at: number; updated_at: number; notified_at: number | null;
 };
 
-export type OrderItem = { order_id: number; product_id: number; name: string; unit_price: number; qty: number };
+export type OrderItem = {
+  order_id: number; product_id: number; name: string; unit_price: number; qty: number;
+  scent: string; color: string; from_stock: number;
+};
+export type Choice = { kind: "scent" | "color"; name: string; tint: string; active: number; sort: number };
+
+/** The color a customer gets without picking one from the list. */
+export const AS_PHOTO = "زي الصورة";
+export const choiceText = (c: { scent: string; color: string }) =>
+  [c.scent && `الريحة: ${c.scent}`, c.color && `اللون: ${c.color}`].filter(Boolean).join("، ");
 export type Rate = { governorate: string; fee: number | null; sort: number };

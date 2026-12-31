@@ -4,7 +4,7 @@ import { html } from "hono/html";
 import { isOwner } from "./auth.ts";
 import { changeStatus, NEXT, westernDigits } from "./orders.ts";
 import { imageType } from "./services.ts";
-import { INCLUDES, MATERIALS, SCENTS, type Env, type Order, type OrderItem, type Product, type Rate, type Status } from "./types.ts";
+import { AS_PHOTO, choiceText, DECOR, INCLUDES, MATERIALS, type Choice, type Env, type Order, type OrderItem, type Product, type Rate, type Status } from "./types.ts";
 import { adminPage, cairoTime, money, picture, STATUS } from "./ui.ts";
 
 type C = Context<{ Bindings: Env }>;
@@ -48,7 +48,7 @@ admin.get("/", async (c) => {
     // While an order stays delivered, updated_at is the moment it was delivered and paid.
     db.prepare(`SELECT COALESCE(SUM(created_at >= ?1 AND status NOT IN ('cancelled','returned')), 0) n,
                        COALESCE(SUM(CASE WHEN status = 'delivered' AND updated_at >= ?1 THEN subtotal END), 0) sales FROM orders`).bind(cairoMonthStart()).first<{ n: number; sales: number }>(),
-    db.prepare("SELECT id, name, stock FROM products WHERE active = 1 AND stock <= 3 ORDER BY stock").all<Product>(),
+    db.prepare("SELECT id, name, stock FROM products WHERE active = 1 AND made_to_order = 0 AND stock <= 3 ORDER BY stock").all<Product>(),
   ]);
   const n = (s: Status) => counts.results.find((r) => r.status === s)?.n ?? 0;
   const rows = orders.results.slice(0, PAGE);
@@ -85,7 +85,7 @@ ${c.req.query("stale") ? html`<p class="note" role="alert">حالة الطلب �
 ${o.notes ? html`<div><dt>ملاحظات</dt><dd>${o.notes}</dd></div>` : ""}<div><dt>وقت الطلب</dt><dd>${cairoTime(o.created_at)}</dd></div></dl>
 <p class="actions"><a class="btn quiet" href="tel:${o.phone}">اتصل</a>
 <a class="btn quiet" href="https://wa.me/2${o.phone}?text=${hello}" target="_blank" rel="noopener noreferrer">واتساب</a></p></section>
-<section><h2>الشموع</h2><dl class="facts">${items.results.map((i) => html`<div><dt>${i.name} × ${i.qty}</dt><dd>${money(i.unit_price * i.qty)}</dd></div>`)}
+<section><h2>الشموع</h2><dl class="facts">${items.results.map((i) => html`<div><dt>${i.name} × ${i.qty}${choiceText(i) ? html`<b class="choice">${choiceText(i)}</b>` : ""}</dt><dd>${money(i.unit_price * i.qty)}</dd></div>`)}
 <div><dt>الشحن</dt><dd>${money(o.shipping)}</dd></div><div class="total"><dt>يتحصّل من العميل</dt><dd>${money(o.total)}</dd></div></dl></section></div>
 ${NEXT[o.status].length ? html`<section><h2>الخطوة الجاية</h2><div class="actions">${NEXT[o.status].map((to) => {
     const bad = to === "cancelled" || to === "returned";
@@ -114,7 +114,7 @@ export function csvCell(v: unknown): string {
 const phoneCell = (v: unknown) => (/^\d+$/.test(String(v)) ? `"=""${v}"""` : csvCell(v));
 
 admin.get("/orders.csv", async (c) => {
-  const { results } = await c.env.DB.prepare(`SELECT o.*, (SELECT GROUP_CONCAT(name || ' × ' || qty, '، ') FROM order_items WHERE order_id = o.id) AS lines
+  const { results } = await c.env.DB.prepare(`SELECT o.*, (SELECT GROUP_CONCAT(name || ' × ' || qty || CASE WHEN scent || color = '' THEN '' ELSE ' (' || CASE WHEN scent = '' THEN '' ELSE 'الريحة: ' || scent || '، ' END || 'اللون: ' || color || ')' END, '، ') FROM order_items WHERE order_id = o.id) AS lines
     FROM orders o ORDER BY id DESC`).all<Order & { lines: string }>();
   const rows = results.map((o) => [o.id, STATUS[o.status], cairoTime(o.created_at), o.name, o.phone, o.governorate, o.address, o.lines, o.subtotal, o.shipping, o.total, o.notes]);
   const csv = [["رقم الطلب", "الحالة", "الوقت", "الاسم", "الموبايل", "المحافظة", "العنوان", "الشموع", "سعر الشموع", "الشحن", "الإجمالي", "ملاحظات"], ...rows]
@@ -126,26 +126,33 @@ admin.get("/products", async (c) => {
   const { results } = await c.env.DB.prepare("SELECT * FROM products ORDER BY active DESC, id").all<Product>();
   return c.html(adminPage("الشموع", "products", html`<div class="title"><h1>الشموع</h1><a class="btn" href="/admin/products/new">أضف شمعة</a></div>
 ${results.length ? html`<div class="scroll"><table><thead><tr><th>الشمعة</th><th>السعر</th><th>الكمية</th><th>في الموقع</th></tr></thead><tbody>
-${results.map((p) => html`<tr><td><a href="/admin/products/${p.id}">${p.name}</a>${p.is_sample ? " (تجريبية)" : ""}</td><td>${money(p.price)}</td><td>${p.stock}</td><td>${p.active ? "ظاهرة" : "مخفية"}</td></tr>`)}
+${results.map((p) => html`<tr><td><a href="/admin/products/${p.id}">${p.name}</a>${p.is_sample ? " (تجريبية)" : ""}</td><td>${money(p.price)}</td><td>${p.made_to_order ? "بالأوردر" : p.stock}</td><td>${p.active ? "ظاهرة" : "مخفية"}</td></tr>`)}
 </tbody></table></div>` : html`<p>لسه مفيش شموع. ضيف أول واحدة.</p>`}`));
 });
 
-const blank: Product = { id: 0, slug: "", name: "", scent: "", description: "", weight_g: null, burn_hours: null, price: 0, stock: 0, color: "#e8c56b", image_key: null, active: 1, is_sample: 0, material: "", includes: "", size: "", wick: "", ready_in: "" };
+const blank: Product = { id: 0, slug: "", name: "", scent: "", description: "", weight_g: null, burn_hours: null, price: 0, stock: 0, color: "#e8c56b", image_key: null, active: 1, is_sample: 0, material: "", includes: "", size: "", wick: "", ready_in: "", made_to_order: 1 };
 
 type Raw = { price: string; stock: string; weight_g: string; burn_hours: string };
 const rawOf = (p: Product): Raw => ({ price: String(p.price || ""), stock: "0", weight_g: String(p.weight_g ?? ""), burn_hours: String(p.burn_hours ?? "") });
 
 const options = (list: string[], value: string) => list.map((v) => html`<option ${v === value ? "selected" : ""}>${v}</option>`);
 
-const productForm = (p: Product, error = "", raw = rawOf(p)) => adminPage(p.id ? p.name : "شمعة جديدة", "products", html`<p><a href="/admin/products">كل الشموع</a></p>
+const allChoices = async (db: D1Database) => (await db.prepare("SELECT * FROM choices ORDER BY sort, rowid").all<Choice>()).results;
+/** The scents a piece can have in the dashboard: the ones on offer, its own even if hidden, and "no candle". */
+const scentsFor = async (db: D1Database, own: string) =>
+  [...(await allChoices(db)).filter((x) => x.kind === "scent" && (x.active || x.name === own)).map((x) => x.name), DECOR];
+
+const productForm = (p: Product, scents: string[], error = "", raw = rawOf(p)) => adminPage(p.id ? p.name : "شمعة جديدة", "products", html`<p><a href="/admin/products">كل الشموع</a></p>
 <h1>${p.id ? p.name : "شمعة جديدة"}</h1>${error ? html`<p class="note" role="alert">${error}</p>` : ""}
 <form class="edit" method="post" enctype="multipart/form-data" action="/admin/products/${p.id || "new"}">
 <input type="hidden" name="token" value="${crypto.randomUUID()}">
 <div><label>اسم الشمعة<input name="name" required maxlength="60" value="${p.name}"></label>
-<div class="pair"><label>الريحة<select name="scent" required><option value="">اختار</option>${options(SCENTS, p.scent)}</select></label>
+<div class="pair"><label>الريحة<select name="scent" required><option value="">اختار</option>${options(scents, p.scent)}</select></label>
 <label>الخامة من بره<select name="material"><option value="">لسه متحددتش</option>${options(MATERIALS, p.material)}</select></label></div>
 <fieldset><legend>بتيجي مع</legend>${INCLUDES.map((v) => html`<label class="check"><input type="checkbox" name="includes" value="${v}" ${p.includes.split("، ").includes(v) ? "checked" : ""}> ${v}</label>`)}</fieldset>
 <label>الوصف<textarea name="description" rows="5" maxlength="2000">${p.description}</textarea></label>
+<label class="check"><input type="checkbox" name="made_to_order" value="1" ${p.made_to_order ? "checked" : ""}> بتتعمل بالأوردر</label>
+<p class="hint">الزبون بيختار الريحة واللون، والكمية مش بتتحسب. شيل العلامة لو القطعة جاهزة بعدد محدد.</p>
 <div class="pair"><label>السعر بالجنيه<input name="price" inputmode="numeric" required value="${raw.price}"></label>
 <label>${p.id ? "ضيف للكمية (أو نقّص بالسالب)" : "الكمية"}<input name="stock" inputmode="text" dir="ltr" value="${raw.stock}"></label></div>
 ${p.id ? html`<p class="hint">المتاح دلوقتي: ${p.stock}</p>` : ""}
@@ -162,10 +169,10 @@ ${p.is_sample ? html`<label class="check"><input type="checkbox" name="is_sample
 <label>الصورة (JPG أو PNG أو WebP، لحد 5 ميجا)<input type="file" name="image" accept="image/jpeg,image/png,image/webp"></label>
 <label>لون البرطمان في الرسم (لحد ما تضيف صورة)<input type="color" name="color" value="${p.color}"></label></div></form>`);
 
-admin.get("/products/new", (c) => c.html(productForm(blank)));
+admin.get("/products/new", async (c) => c.html(productForm(blank, await scentsFor(c.env.DB, ""))));
 admin.get("/products/:id{[0-9]+}", async (c) => {
   const p = await c.env.DB.prepare("SELECT * FROM products WHERE id = ?").bind(Number(c.req.param("id"))).first<Product>();
-  return p ? c.html(productForm(p)) : c.notFound();
+  return p ? c.html(productForm(p, await scentsFor(c.env.DB, p.scent))) : c.notFound();
 });
 
 /** Whole number from a form field: null when empty, NaN when wrong. */
@@ -180,21 +187,22 @@ async function saveProduct(c: C, old: Product) {
   const price = whole(f.get("price")), weight = whole(f.get("weight_g")), burn = whole(f.get("burn_hours")), delta = whole(f.get("stock")) ?? 0;
   const color = text("color", 7);
   const chosen = f.getAll("includes").map(String);
+  const scents = await scentsFor(c.env.DB, old.scent);
   const p: Product = {
     ...old, name: text("name", 60), scent: text("scent", 100), material: text("material", 20),
     includes: INCLUDES.filter((v) => chosen.includes(v)).join("، "), description: text("description", 2000),
     size: text("size", 60), wick: text("wick", 60), ready_in: text("ready_in", 60),
     price: price || 0, weight_g: weight || null, burn_hours: burn || null, color: /^#[0-9a-f]{6}$/i.test(color) ? color : old.color,
-    active: f.get("active") ? 1 : 0, is_sample: f.get("is_sample") ? 1 : 0,
+    active: f.get("active") ? 1 : 0, is_sample: f.get("is_sample") ? 1 : 0, made_to_order: f.get("made_to_order") ? 1 : 0,
   };
   const file = f.get("image") as unknown;
   const photo = file instanceof File && file.size > 0 ? file : null;
   const raw: Raw = { price: text("price", 20), stock: text("stock", 20), weight_g: text("weight_g", 20), burn_hours: text("burn_hours", 20) };
-  const bad = (m: string) => c.html(productForm({ ...p, image_key: old.image_key }, photo ? `${m} واختار الصورة تاني.` : m, raw), 400);
+  const bad = (m: string) => c.html(productForm({ ...p, image_key: old.image_key }, scents, photo ? `${m} واختار الصورة تاني.` : m, raw), 400);
   const token = text("token", 36);
   if (!/^[0-9a-f-]{36}$/.test(token)) return bad("حدّث الصفحة وجرّب تاني.");
   if (!p.name) return bad("اكتب اسم الشمعة.");
-  if (!SCENTS.includes(p.scent)) return bad("اختار الريحة من القايمة.");
+  if (!scents.includes(p.scent)) return bad("اختار الريحة من القايمة.");
   if (p.material && !MATERIALS.includes(p.material)) return bad("اختار الخامة من القايمة.");
   if (chosen.some((v) => !INCLUDES.includes(v))) return bad("اختار اللي بييجي مع القطعة من القايمة.");
   if (!(price! > 0)) return bad("اكتب السعر رقم صحيح أكبر من صفر.");
@@ -215,15 +223,15 @@ async function saveProduct(c: C, old: Product) {
     db.prepare("DELETE FROM form_tokens WHERE at < ?").bind(Date.now() - 86_400_000),
     db.prepare("INSERT INTO form_tokens (token, at) VALUES (?, ?)").bind(token, Date.now()),
   ];
-  const values = [p.name, p.scent, p.description, p.weight_g, p.burn_hours, p.price, p.color, p.image_key, p.active, p.is_sample, p.material, p.includes, p.size, p.wick, p.ready_in];
+  const values = [p.name, p.scent, p.description, p.weight_g, p.burn_hours, p.price, p.color, p.image_key, p.active, p.is_sample, p.material, p.includes, p.size, p.wick, p.ready_in, p.made_to_order];
   let save: D1PreparedStatement;
   if (old.id) {
     // Stock is changed by a difference, so an order that arrives while this form is open is not lost.
-    save = db.prepare(`UPDATE products SET name=?, scent=?, description=?, weight_g=?, burn_hours=?, price=?, color=?, image_key=?, active=?, is_sample=?, material=?, includes=?, size=?, wick=?, ready_in=?, stock = stock + ? WHERE id = ?`)
+    save = db.prepare(`UPDATE products SET name=?, scent=?, description=?, weight_g=?, burn_hours=?, price=?, color=?, image_key=?, active=?, is_sample=?, material=?, includes=?, size=?, wick=?, ready_in=?, made_to_order=?, stock = stock + ? WHERE id = ?`)
       .bind(...values, delta, old.id);
   } else {
     const slug = `${p.name.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "")}-${crypto.randomUUID().slice(0, 4)}`;
-    save = db.prepare(`INSERT INTO products (name,scent,description,weight_g,burn_hours,price,color,image_key,active,is_sample,material,includes,size,wick,ready_in,stock,slug,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    save = db.prepare(`INSERT INTO products (name,scent,description,weight_g,burn_hours,price,color,image_key,active,is_sample,material,includes,size,wick,ready_in,made_to_order,stock,slug,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .bind(...values, delta, slug, Date.now());
   }
   try {
@@ -242,6 +250,35 @@ admin.post("/products/new", (c) => saveProduct(c, blank));
 admin.post("/products/:id{[0-9]+}", async (c) => {
   const old = await c.env.DB.prepare("SELECT * FROM products WHERE id = ?").bind(Number(c.req.param("id"))).first<Product>();
   return old ? saveProduct(c, old) : c.notFound();
+});
+
+const choicesForm = (list: Choice[], error = "", saved = false) => {
+  const show = (c: Choice) => html`<label class="check"><input type="checkbox" name="${c.kind}:${c.name}" value="1" ${c.active ? "checked" : ""}> ${c.name}</label>`;
+  return adminPage("الريحة والألوان", "choices", html`<h1>الريحة والألوان</h1><p>دي اللي الزبون بيختار منها في القطع اللي بالأوردر. شيل العلامة عشان تخفي اختيار من الموقع.</p>
+${saved ? html`<p class="note" role="status">اتحفظت.</p>` : ""}${error ? html`<p class="note" role="alert">${error}</p>` : ""}
+<form method="post" class="two choices"><section><h2>الروايح</h2>${list.filter((c) => c.kind === "scent").map(show)}
+<label>ريحة جديدة<input name="new_scent" maxlength="30"></label></section>
+<section><h2>الألوان</h2><p class="hint">"${AS_PHOTO}" موجود دايمًا كأول اختيار.</p>${list.filter((c) => c.kind === "color").map((c) => html`<div class="swatch">${show(c)}<input type="color" name="tint:${c.name}" value="${c.tint}" aria-label="درجة ${c.name}"></div>`)}
+<div class="swatch"><label>لون جديد<input name="new_color" maxlength="30"></label><input type="color" name="new_tint" value="#8b8d8c" aria-label="درجة اللون الجديد"></div></section>
+<button class="btn">احفظ</button></form>`);
+};
+admin.get("/choices", async (c) => c.html(choicesForm(await allChoices(c.env.DB), "", !!c.req.query("saved"))));
+admin.post("/choices", async (c) => {
+  const f = await c.req.formData();
+  const tint = (k: string, old = "#8b8d8c") => { const v = String(f.get(k) ?? ""); return /^#[0-9a-f]{6}$/i.test(v) ? v : old; };
+  const list = (await allChoices(c.env.DB)).map((x) => ({ ...x, active: f.get(`${x.kind}:${x.name}`) ? 1 : 0, tint: x.kind === "color" ? tint(`tint:${x.name}`, x.tint) : "" }));
+  const added = (["scent", "color"] as const).map((kind): Choice => ({
+    kind, name: String(f.get(`new_${kind}`) ?? "").trim().slice(0, 30), tint: kind === "color" ? tint("new_tint") : "", active: 1, sort: 100,
+  })).filter((x) => x.name);
+  const bad = (m: string) => c.html(choicesForm(list, m), 400);
+  for (const x of added) {
+    if (x.name === DECOR || x.name === AS_PHOTO || /[|"]/.test(x.name)) return bad(`"${x.name}" مش اسم ينفع هنا. اختار اسم تاني.`);
+    if (list.some((o) => o.kind === x.kind && o.name === x.name)) return bad(`"${x.name}" موجود في القايمة. حط عليه علامة بس.`);
+  }
+  if (![...list, ...added].some((x) => x.kind === "scent" && x.active)) return bad("سيب ريحة واحدة على الأقل ظاهرة.");
+  await c.env.DB.batch([...list, ...added].map((x) => c.env.DB.prepare(`INSERT INTO choices (kind, name, tint, active, sort) VALUES (?,?,?,?,?)
+    ON CONFLICT (kind, name) DO UPDATE SET tint = excluded.tint, active = excluded.active`).bind(x.kind, x.name, x.tint, x.active, x.sort)));
+  return c.redirect("/admin/choices?saved=1", 303);
 });
 
 type FeeRow = { governorate: string; value: string; wrong?: boolean };

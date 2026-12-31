@@ -7,6 +7,12 @@ const MAX = 20;
 let cart = read("athr-cart", {});
 let quantity = 1;
 
+// A cart line is a piece, or a piece with its chosen scent and color: "3" or "3|الورد|نبيتي".
+const lineKey = (id, scent, color) => color ? [id, scent, color].join("|") : String(id);
+const readLine = (key) => { const [id, scent = "", color = ""] = key.split("|"); return { id: Number(id), scent, color }; };
+const countOf = (id) => Object.entries(cart).reduce((n, [key, qty]) => n + (readLine(key).id === Number(id) ? qty : 0), 0);
+const choiceText = ({ scent, color }) => [scent && `الريحة: ${scent}`, color && `اللون: ${color}`].filter(Boolean).join("، ");
+
 function showCount() {
   const n = Object.values(cart).reduce((a, b) => a + b, 0);
   const el = $("[data-cart-count]");
@@ -27,12 +33,14 @@ document.addEventListener("click", (e) => {
   if (!b) return;
   cart = read("athr-cart", {});
   const { add: id, name, stock } = b.dataset;
-  const had = cart[id] ?? 0;
+  const picked = (field) => $(`[data-choose] [name="${field}"]:checked`)?.value ?? "";
+  const key = "made" in b.dataset ? lineKey(id, picked("scent"), picked("color")) : id;
+  const had = countOf(id);
   // The chosen quantity belongs to this page's piece, not to the other pieces below it.
   const asked = b.closest(".add, .bar") ? quantity : 1;
   const added = Math.min(asked, Math.min(Number(stock), MAX) - had);
   if (added <= 0) return toast(`${name}: كل المتاح في السلة خلاص`);
-  cart[id] = had + added;
+  cart[key] = (cart[key] ?? 0) + added;
   const some = added > 1 ? `${name} × ${added}` : name;
   toast(!write("athr-cart", cart) ? "المتصفح مانع حفظ السلة. جرّب من غير وضع التصفح الخاص."
     : added < asked ? `ضفنا ${added} بس من ${name}، ده كل المتاح` : `${some} اتضافت للسلة`);
@@ -143,10 +151,20 @@ function checkout() {
     products = data.products;
     cart = read("athr-cart", {});
     let changed = false;
-    for (const id of Object.keys(cart)) {
-      const p = products.find((x) => String(x.id) === id);
-      const max = p ? Math.min(p.stock, MAX) : 0;
-      if (!(cart[id] <= max)) { changed = true; max ? (cart[id] = max) : delete cart[id]; }
+    const old = cart;
+    cart = {};
+    for (const [key, qty] of Object.entries(old)) {
+      const { id, scent, color } = readLine(key);
+      const p = products.find((x) => x.id === id);
+      if (!p) { changed = true; continue; }
+      // A line saved before the piece became made to order gets the scent and color of its photo.
+      const decor = p.scent === "قطعة ديكور";
+      const next = !p.made ? { scent: "", color: "" } : color ? { scent, color } : { scent: decor ? "" : data.scents.includes(p.scent) ? p.scent : data.scents[0], color: data.colors[0] };
+      const offered = !p.made || (data.colors.includes(next.color) && (decor ? !next.scent : data.scents.includes(next.scent)));
+      const fits = offered ? Math.min(qty, Math.min(p.stock, MAX) - countOf(id)) : 0;
+      const nextKey = lineKey(id, next.scent, next.color);
+      if (fits !== qty || nextKey !== key) changed = true;
+      if (fits > 0) cart[nextKey] = (cart[nextKey] ?? 0) + fits;
     }
     if (changed) write("athr-cart", cart);
 
@@ -162,7 +180,7 @@ function checkout() {
   }
 
   const totals = () => {
-    const subtotal = products.reduce((s, p) => s + p.price * (cart[p.id] ?? 0), 0);
+    const subtotal = products.reduce((s, p) => s + p.price * countOf(p.id), 0);
     const fee = form.governorate.selectedOptions[0]?.dataset.fee;
     return { subtotal, fee: fee === undefined ? null : Number(fee) };
   };
@@ -173,40 +191,42 @@ function checkout() {
     $("[data-total]").textContent = money(subtotal + (fee ?? 0));
   }
 
-  function change(p, step) {
+  function change(p, key, step) {
     cart = read("athr-cart", {});
-    const next = Math.min((cart[p.id] ?? 0) + step, p.stock, MAX);
-    next > 0 ? (cart[p.id] = next) : delete cart[p.id];
+    const had = cart[key] ?? 0;
+    const next = Math.min(had + step, had + Math.min(p.stock, MAX) - countOf(p.id));
+    next > 0 ? (cart[key] = next) : delete cart[key];
     write("athr-cart", cart);
     draw();
     toast(next > 0 ? `${p.name}: ${next}` : `${p.name} اتشالت من السلة`);
     // The list was rebuilt, so put keyboard focus back on the nearest useful control.
-    ($(`[data-step="${p.id}:${step}"]:enabled`) ?? $(`[data-step="${p.id}:${-step}"]:enabled`)
+    ($(`[data-step="${key}:${step}"]:enabled`) ?? $(`[data-step="${key}:${-step}"]:enabled`)
       ?? $("[data-lines] button:enabled") ?? $("[data-empty] a"))?.focus();
   }
 
   function draw() {
-    const lines = products.filter((p) => cart[p.id]);
+    const lines = products.flatMap((p) => Object.keys(cart).filter((key) => readLine(key).id === p.id).map((key) => [p, key]));
     $("[data-empty]").hidden = lines.length > 0;
     $("[data-filled]").hidden = lines.length === 0;
-    $("[data-lines]").replaceChildren(...lines.map((p) => {
+    $("[data-lines]").replaceChildren(...lines.map(([p, key]) => {
+      const choice = choiceText(readLine(key));
       const make = (tag, props) => Object.assign(document.createElement(tag), props);
       const step = (label, text, by, off) => {
-        const b = make("button", { type: "button", textContent: text, disabled: off, onclick: () => change(p, by) });
-        b.setAttribute("aria-label", `${label} ${p.name}`);
-        b.dataset.step = `${p.id}:${by}`;
+        const b = make("button", { type: "button", textContent: text, disabled: off, onclick: () => change(p, key, by) });
+        b.setAttribute("aria-label", [label, p.name, choice].filter(Boolean).join(" "));
+        b.dataset.step = `${key}:${by}`;
         return b;
       };
       const li = document.createElement("li");
       const qty = make("div", { className: "qty" });
-      qty.append(step(cart[p.id] > 1 ? "قلّل" : "شيل", "−", -1, false), make("span", { className: "n", textContent: cart[p.id] }), step("زوّد", "+", 1, cart[p.id] >= Math.min(p.stock, MAX)));
+      qty.append(step(cart[key] > 1 ? "قلّل" : "شيل", "−", -1, false), make("span", { className: "n", textContent: cart[key] }), step("زوّد", "+", 1, countOf(p.id) >= Math.min(p.stock, MAX)));
       const pic = make("div", { className: "thumb" });
       if (p.image) pic.append(make("img", { src: p.image, alt: "", width: 84, height: 100 }));
       const name = make("h2", {});
       name.append(make("a", { href: `/candles/${encodeURIComponent(p.slug)}`, textContent: p.name }));
       const text = make("div", { className: "what" });
-      text.append(name, make("p", { className: "scent", textContent: p.scent }));
-      li.append(pic, text, qty, make("b", { textContent: money(p.price * cart[p.id]) }));
+      text.append(name, make("p", { className: "scent", textContent: choice || p.scent }));
+      li.append(pic, text, qty, make("b", { textContent: money(p.price * cart[key]) }));
       return li;
     }));
     drawTotals();
@@ -250,7 +270,7 @@ function checkout() {
         body: JSON.stringify({
           key, name: f.get("name"), phone: f.get("phone"), governorate: f.get("governorate"),
           address: f.get("address"), notes: f.get("notes"), turnstile: token,
-          items: Object.entries(cart).map(([id, qty]) => ({ id: Number(id), qty })), expectedTotal: subtotal + (fee ?? 0),
+          items: Object.entries(cart).map(([key, qty]) => ({ ...readLine(key), qty })), expectedTotal: subtotal + (fee ?? 0),
         }),
       });
       const data = await res.json();

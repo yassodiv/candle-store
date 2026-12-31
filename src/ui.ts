@@ -84,7 +84,7 @@ ${opts.demo ? html`<p class="demo">نسخة تجريبية: المنتجات و�
 export const adminPage = (title: string, tab: string, main: Html) => html`<!doctype html>
 <html lang="ar" dir="rtl"><head>${head(`${title} | لوحة ${BRAND}`, "admin")}<meta name="robots" content="noindex"></head>
 <body><header class="bar"><a href="/admin" aria-label="لوحة ${BRAND}">${wordmark()}</a><nav aria-label="اللوحة">
-${[["orders", "/admin", "الطلبات"], ["products", "/admin/products", "الشموع"], ["shipping", "/admin/shipping", "الشحن"]].map(
+${[["orders", "/admin", "الطلبات"], ["products", "/admin/products", "الشموع"], ["choices", "/admin/choices", "الريحة والألوان"], ["shipping", "/admin/shipping", "الشحن"]].map(
   ([id, href, label]) => html`<a href="${href}" ${tab === id ? raw('aria-current="page"') : ""}>${label}</a>`)}
 <a href="/">افتح الموقع</a></nav></header>
 <main>${main}</main><script src="/admin.js" defer></script></body></html>`;

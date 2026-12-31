@@ -1,17 +1,27 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { html, raw } from "hono/html";
-import { createOrder, parseOrder } from "./orders.ts";
+import { createOrder, MAX_QTY, parseOrder } from "./orders.ts";
 import { ipBucket, notifyOwner, passesBotCheck, sha256 } from "./services.ts";
-import { DECOR, SCENTS } from "./types.ts";
-import type { Env, Order, OrderItem, Product, Rate } from "./types.ts";
+import { AS_PHOTO, choiceText, DECOR } from "./types.ts";
+import type { Choice, Env, Order, OrderItem, Product, Rate } from "./types.ts";
 import { BRAND, money, picture, shopPage } from "./ui.ts";
 import type { Search } from "./ui.ts";
 
 export const shop = new Hono<{ Bindings: Env }>();
 
 const activeProducts = async (db: D1Database) =>
-  (await db.prepare("SELECT * FROM products WHERE active = 1 ORDER BY stock = 0, id").all<Product>()).results;
+  (await db.prepare("SELECT * FROM products WHERE active = 1 ORDER BY made_to_order = 0 AND stock = 0, id").all<Product>()).results;
+
+/** What customers can pick from, in the owner's order. */
+const activeChoices = async (db: D1Database) =>
+  (await db.prepare("SELECT * FROM choices WHERE active = 1 ORDER BY sort, rowid").all<Choice>()).results;
+const namesOf = (list: Choice[], kind: Choice["kind"]) => list.filter((x) => x.kind === kind).map((x) => x.name);
+
+/** How many can go in one order now. A made-to-order piece never runs out. */
+const available = (p: Product) => p.made_to_order ? MAX_QTY : p.stock;
+/** A candle that is made with any scent the customer picks. */
+const anyScent = (p: Product) => !!p.made_to_order && p.scent !== DECOR;
 
 const shippingRates = async (db: D1Database) =>
   (await db.prepare("SELECT * FROM shipping_rates WHERE fee IS NOT NULL ORDER BY sort").all<Rate>()).results;
@@ -23,8 +33,8 @@ const siteOrigin = (c: Context<{ Bindings: Env }>) => (c.env.SITE_URL || new URL
 
 const isDemo = (ps: Product[]) => ps.some((p) => p.is_sample);
 
-const addButton = (p: Product) => p.stock > 0
-  ? html`<button class="btn" type="button" data-add="${p.id}" data-name="${p.name}" data-stock="${p.stock}" aria-label="ضيف للسلة: ${p.name}">ضيف للسلة</button>`
+const addButton = (p: Product) => available(p) > 0
+  ? html`<button class="btn" type="button" data-add="${p.id}" data-name="${p.name}" data-stock="${available(p)}" ${p.made_to_order ? raw("data-made") : ""} aria-label="ضيف للسلة: ${p.name}">ضيف للسلة</button>`
   : html`<button class="btn" type="button" disabled aria-label="خلصت: ${p.name}">خلصت</button>`;
 
 const PRINTS: Record<string, string> = {
@@ -36,22 +46,27 @@ const count = (n: number) => n === 1 ? "قطعة واحدة" : n === 2 ? "قطع
 const madeOf = (p: Product) =>
   [p.material, p.includes && `${p.material ? "ومعاها" : "معاها"} ${p.includes.split("، ").join(" و")}`].filter(Boolean).join("، ");
 
-const card = (p: Product) => html`<li class="card" style="--c:${p.color}">
+/** On a card, a made-to-order piece leads to its page, where the choice is made. */
+const cardButton = (p: Product, scent: string) => p.made_to_order
+  ? html`<a class="btn" href="/candles/${p.slug}${scent && anyScent(p) ? `?scent=${encodeURIComponent(scent)}` : ""}">${anyScent(p) ? "اختار ريحتها ولونها" : "اختار لونها"}</a>` : addButton(p);
+
+const card = (p: Product, scent = "") => html`<li class="card" style="--c:${p.color}">
 <a class="pic" href="/candles/${p.slug}" tabindex="-1" aria-hidden="true">${picture(p)}</a>
 <h3><a href="/candles/${p.slug}">${p.name}</a></h3>
-<p class="scent">${p.scent === DECOR ? "قطعة ديكور" : p.scent}</p>${madeOf(p) ? html`<p class="made">${madeOf(p)}</p>` : ""}
-<div class="buy"><strong>${money(p.price)}</strong>${addButton(p)}</div></li>`;
+<p class="scent">${p.scent === DECOR ? "قطعة ديكور" : p.made_to_order ? "بالريحة اللي تختارها" : p.scent}</p>${madeOf(p) ? html`<p class="made">${madeOf(p)}</p>` : ""}
+<div class="buy"><strong>${money(p.price)}</strong>${cardButton(p, scent)}</div></li>`;
 
 /** The scent links are real pages. shop.js only swaps the data-part areas so the page does not reload. */
-function pieces(all: Product[], scent: string) {
-  const shown = scent ? all.filter((p) => p.scent === scent) : all;
+function pieces(all: Product[], scents: string[], scent: string) {
+  const has = (p: Product, s: string) => p.scent === s || (anyScent(p) && s !== DECOR);
+  const shown = scent ? all.filter((p) => has(p, scent)) : all;
   const none = scent === DECOR ? "مفيش قطع ديكور دلوقتي." : `مفيش قطع بريحة ${scent} دلوقتي.`;
-  return html`<section class="wrap" id="candles"><div class="head"><h2>كل قطعة بريحتها</h2><p>اختار ريحة تشوف قطعها، أو انزل شوفهم كلهم.</p></div>
-<ul class="scents" aria-label="اعرض القطع حسب الريحة" data-part="scents">${SCENTS.filter((s) => all.some((p) => p.scent === s)).map((s) => html`<li>
-<a href="${s === scent ? "/" : `/?scent=${encodeURIComponent(s)}`}#candles" data-filter="${s}" ${s === scent ? raw('aria-current="true"') : ""}><img src="/art/print-${PRINTS[s]}.webp" alt="" width="800" height="1000" loading="lazy"><span>${s}</span></a></li>`)}</ul>
+  return html`<section class="wrap" id="candles"><div class="head">${all.some(anyScent) ? html`<h2>اختار ريحتك</h2><p>بنعملهالك بالريحة واللون اللي تختارهم. ابدأ بالريحة، أو انزل شوف القطع.</p>` : html`<h2>كل قطعة بريحتها</h2><p>اختار ريحة تشوف قطعها، أو انزل شوفهم كلهم.</p>`}</div>
+<ul class="scents" aria-label="اعرض القطع حسب الريحة" data-part="scents">${scents.filter((s) => all.some((p) => has(p, s))).map((s) => html`<li>
+<a href="${s === scent ? "/" : `/?scent=${encodeURIComponent(s)}`}#candles" data-filter="${s}" ${s === scent ? raw('aria-current="true"') : ""}><img src="/art/print-${PRINTS[s] ?? "dry"}.webp" alt="" width="800" height="1000" loading="lazy"><span>${s}</span></a></li>`)}</ul>
 <div class="found"><p role="status" data-part="found">${!scent ? `كل القطع: ${all.length}` : shown.length ? `${scent}: ${count(shown.length)}` : none}</p>
 <p data-part="all">${scent ? html`<a href="/#candles" data-filter="">اعرض الكل</a>` : ""}</p></div>
-<div data-part="pieces">${shown.length ? html`<ul class="grid">${shown.map(card)}${scent ? "" : html`<li class="say"><h3>كله مصبوب بالإيد، حتى الكوستر</h3><p>فهتلاقي كل قطعة مختلفة شوية عن أختها.</p></li>`}</ul>` : ""}</div></section>`;
+<div data-part="pieces">${shown.length ? html`<ul class="grid">${shown.map((p) => card(p, scent))}${scent ? "" : html`<li class="say"><h3>كله مصبوب بالإيد، حتى الكوستر</h3><p>فهتلاقي كل قطعة مختلفة شوية عن أختها.</p></li>`}</ul>` : ""}</div></section>`;
 }
 
 const HERO = html`<section class="hero" data-hero><div class="copy"><h1><span>الشمعة تنطفي،</span> <span>والأثر يفضل</span></h1>
@@ -75,10 +90,11 @@ const STORY = html`<section class="after"><div class="wrap"><h2>بعد ما تن
 <div><h3>ينفع أرجّعها؟</h3><p>خلال 14 يوم من الاستلام، لو ما اتولعتش وفي تغليفها. ولو وصلت مكسورة نبدلها أو نرجعلك فلوسك. <a href="/shipping">الشحن والاسترجاع</a></p></div></div></section>`;
 
 shop.get("/", async (c) => {
-  const ps = await activeProducts(c.env.DB);
+  const [ps, choices] = await Promise.all([activeProducts(c.env.DB), activeChoices(c.env.DB)]);
+  const scents = [...new Set([...namesOf(choices, "scent"), ...ps.map((p) => p.scent).filter((s) => s && s !== DECOR)]), DECOR];
   const origin = siteOrigin(c);
   const asked = c.req.query("scent") ?? "";
-  const list = ps.length ? pieces(ps, SCENTS.includes(asked) ? asked : "")
+  const list = ps.length ? pieces(ps, scents, scents.includes(asked) ? asked : "")
     : html`<section class="wrap" id="candles"><h2>كل قطعة بريحتها</h2><p>القطع بتتجهز دلوقتي. ارجع لنا قريب.</p></section>`;
   return c.html(shopPage(BRAND, html`${HERO}${list}${STORY}`, {
     demo: isDemo(ps),
@@ -93,7 +109,7 @@ shop.get("/", async (c) => {
 const piecePath = (p: Product) => `/candles/${encodeURIComponent(p.slug)}`;
 
 /** "شمعة بريحة الورد" or "قطعة ديكور", or nothing for an old piece without a scent. */
-const kind = (p: Product) => p.scent === DECOR ? "قطعة ديكور" : p.scent && `شمعة بريحة ${p.scent}`;
+const kind = (p: Product) => p.scent === DECOR ? "قطعة ديكور" : p.made_to_order ? "شمعة بالريحة واللون اللي تختارهم" : p.scent && `شمعة بريحة ${p.scent}`;
 
 function pieceSearch(p: Product, origin: string): Search {
   const end = " معمولة بالإيد في مصر، والدفع عند الاستلام.";
@@ -111,7 +127,7 @@ function pieceSearch(p: Product, origin: string): Search {
       ...(p.weight_g && { weight: { "@type": "QuantitativeValue", value: p.weight_g, unitCode: "GRM" } }),
       offers: {
         "@type": "Offer", url: origin + path, price: p.price, priceCurrency: "EGP", itemCondition: "https://schema.org/NewCondition",
-        availability: `https://schema.org/${p.stock > 0 ? "InStock" : "OutOfStock"}`,
+        availability: `https://schema.org/${available(p) > 0 ? "InStock" : "OutOfStock"}`,
       },
     }, {
       "@context": "https://schema.org", "@type": "BreadcrumbList", itemListElement: [
@@ -122,31 +138,41 @@ function pieceSearch(p: Product, origin: string): Search {
 
 const row = (label: string, value: unknown) => value ? html`<div><dt>${label}</dt><dd>${value}</dd></div>` : "";
 
+/** The scent and color of a made-to-order piece. The first color is the one in the photo. */
+function chooser(p: Product, choices: Choice[], asked: string) {
+  const scents = namesOf(choices, "scent");
+  const first = [asked, p.scent].find((s) => scents.includes(s)) ?? scents[0];
+  return html`<div class="choose" data-choose>${anyScent(p) ? html`<fieldset><legend>الريحة</legend><div class="smells">${scents.map((s) => html`<label>
+<input type="radio" name="scent" value="${s}" ${s === first ? "checked" : ""}>${PRINTS[s] ? html`<img src="/art/print-${PRINTS[s]}.webp" alt="" width="800" height="1000">` : html`<i></i>`}<span>${s}</span></label>`)}</div></fieldset>` : ""}
+<fieldset><legend>اللون</legend><div class="colors"><label><input type="radio" name="color" value="${AS_PHOTO}" checked><i class="same"></i><span>${AS_PHOTO}</span></label>
+${choices.filter((x) => x.kind === "color").map((x) => html`<label><input type="radio" name="color" value="${x.name}"><i style="background:${x.tint}"></i><span>${x.name}</span></label>`)}</div></fieldset></div>`;
+}
+
 shop.get("/candles/:slug", async (c) => {
-  const [all, rates] = await Promise.all([activeProducts(c.env.DB), shippingRates(c.env.DB)]);
+  const [all, rates, choices] = await Promise.all([activeProducts(c.env.DB), shippingRates(c.env.DB), activeChoices(c.env.DB)]);
   const p = all.find((x) => x.slug === c.req.param("slug"));
   if (!p) return c.notFound();
   const candle = p.scent !== DECOR;
   const others = all.filter((x) => x !== p);
   const more = [...others.filter((x) => x.scent === p.scent), ...others.filter((x) => x.scent !== p.scent)].slice(0, 3);
-  const quantity = html`<div class="qty" role="group" aria-label="العدد"><button type="button" data-q="-1" aria-label="قلّل" aria-disabled="true">−</button><span class="n" data-n aria-live="polite">1</span><button type="button" data-q="1" aria-label="زوّد" aria-disabled="${p.stock < 2}">+</button></div>`;
+  const quantity = html`<div class="qty" role="group" aria-label="العدد"><button type="button" data-q="-1" aria-label="قلّل" aria-disabled="true">−</button><span class="n" data-n aria-live="polite">1</span><button type="button" data-q="1" aria-label="زوّد" aria-disabled="${available(p) < 2}">+</button></div>`;
   return c.html(shopPage([p.name, kind(p)].filter(Boolean).join("، "), html`<p class="crumb"><a href="/#candles">القطع</a> / ${p.name}</p>
-<article class="product" style="--c:${p.color}" data-piece data-price="${p.price}" data-max="${p.stock}">
+<article class="product" style="--c:${p.color}" data-piece data-price="${p.price}" data-max="${available(p)}">
 <div class="pic">${picture(p, true)}</div>
-<div class="info"><h1>${p.name}</h1>${p.scent ? html`<p class="lead">${candle ? `ريحة ${p.scent}` : "قطعة ديكور"}</p>` : ""}
+<div class="info"><h1>${p.name}</h1>${p.scent ? html`<p class="lead">${!candle ? "قطعة ديكور" : p.made_to_order ? "بالريحة واللون اللي تختارهم" : `ريحة ${p.scent}`}</p>` : ""}
 ${madeOf(p) ? html`<p>${madeOf(p)}.</p>` : ""}${p.description ? html`<p class="desc">${p.description}</p>` : ""}
 <p class="price" data-sum>${money(p.price)}</p>
-${p.stock > 0 && p.stock <= 3 ? html`<p class="low">${p.stock === 1 ? "فاضل قطعة واحدة بس." : `فاضل ${count(p.stock)} بس.`}</p>` : ""}
-<div class="add">${p.stock > 0 ? quantity : ""}${addButton(p)}</div>
-<p class="fee">الدفع عند الاستلام، وهنكلمك نأكد قبل الشحن. <a href="/shipping">الشحن والاسترجاع</a></p>
+${!p.made_to_order && p.stock > 0 && p.stock <= 3 ? html`<p class="low">${p.stock === 1 ? "فاضل قطعة واحدة بس." : `فاضل ${count(p.stock)} بس.`}</p>` : ""}
+${p.made_to_order ? chooser(p, choices, c.req.query("scent") ?? "") : ""}<div class="add">${available(p) > 0 ? quantity : ""}${addButton(p)}</div>
+${p.made_to_order ? html`<p class="fee">بنعملها مخصوص ليك بعد ما نأكد معاك${p.ready_in ? `، والتجهيز ${p.ready_in}` : ""}.</p>` : ""}<p class="fee">الدفع عند الاستلام، وهنكلمك نأكد قبل الشحن. <a href="/shipping">الشحن والاسترجاع</a></p>
 ${rates.length ? html`<div class="ship"><label for="gov">الشحن لحد فين؟</label><select id="gov" data-gov><option value="">اختار المحافظة</option>${rateOptions(rates)}</select><p class="fee" role="status" data-fee-text></p></div>` : ""}
-${candle && PRINTS[p.scent] ? html`<div class="print"><img src="/art/print-${PRINTS[p.scent]}.webp" alt="" width="800" height="1000" loading="lazy"><div><h2>ريحتها ${p.scent}</h2><p>الطبعة دي بتميّز كل القطع اللي بالريحة دي.</p></div></div>` : ""}
-<h2>معمولة من إيه</h2><dl>${candle ? html`${row("الشمع", "صويا وشمع عسل، طبيعي 100%.")}${row("الريحة", p.scent && `${p.scent}، زيوت عطرية طبيعية.`)}` : ""}
+${candle && !p.made_to_order && PRINTS[p.scent] ? html`<div class="print"><img src="/art/print-${PRINTS[p.scent]}.webp" alt="" width="800" height="1000" loading="lazy"><div><h2>ريحتها ${p.scent}</h2><p>الطبعة دي بتميّز كل القطع اللي بالريحة دي.</p></div></div>` : ""}
+<h2>معمولة من إيه</h2><dl>${candle ? html`${row("الشمع", "صويا وشمع عسل، طبيعي 100%.")}${row("الريحة", p.made_to_order ? "زيوت عطرية طبيعية." : p.scent && `${p.scent}، زيوت عطرية طبيعية.`)}` : ""}
 ${row(candle ? "الكوباية" : "الخامة", p.material)}${row("المقاس", p.size)}${row("الوزن", p.weight_g && `${p.weight_g} جرام`)}${candle ? row("الفتيل", p.wick) : ""}${candle ? row("بتولع", p.burn_hours && `حوالي ${p.burn_hours} ساعة`) : ""}${row("التجهيز", p.ready_in)}</dl>
 ${candle ? html`<h2>من الشمعة للّوشن</h2><ol><li>سيبها والعة لحد ما السطح كله يسيح.</li><li>اطفيها، واستنى لحد ما الشمع يبقى دافي مش سخن.</li><li>جرّبه على حتة صغيرة الأول، وبعدها ادهن.</li></ol>
 <h2>ولما تخلص</h2><p>نضّف الكوباية وخليها لوردة ناشفة أو حاجاتك الصغيرة.</p><p><a href="/safety">إزاي تستخدم الشمعة بأمان</a></p>` : ""}</div></article>
-${more.length ? html`<section class="wrap more"><h2>قطع تانية</h2><ul class="grid">${more.map(card)}</ul></section>` : ""}
-${p.stock > 0 ? html`<div class="bar"><div><span data-bar-name>${p.name}</span><b data-bar-sum>${money(p.price)}</b></div>${addButton(p)}</div>` : ""}`, { demo: !!p.is_sample, search: p.is_sample ? undefined : pieceSearch(p, siteOrigin(c)) }));
+${more.length ? html`<section class="wrap more"><h2>قطع تانية</h2><ul class="grid">${more.map((x) => card(x))}</ul></section>` : ""}
+${available(p) > 0 ? html`<div class="bar"><div><span data-bar-name>${p.name}</span><b data-bar-sum>${money(p.price)}</b></div>${addButton(p)}</div>` : ""}`, { demo: !!p.is_sample, search: p.is_sample ? undefined : pieceSearch(p, siteOrigin(c)) }));
 });
 
 shop.get("/cart", async (c) => {
@@ -178,12 +204,13 @@ ${siteKey ? html`<div class="cf-turnstile" data-sitekey="${siteKey}" data-langua
 });
 
 shop.get("/api/catalog", async (c) => {
-  const [ps, rates] = await Promise.all([
-    activeProducts(c.env.DB), shippingRates(c.env.DB),
+  const [ps, rates, choices] = await Promise.all([
+    activeProducts(c.env.DB), shippingRates(c.env.DB), activeChoices(c.env.DB),
   ]);
   const image = (p: Product) => p.image_key ? `/img/${p.image_key}` : PRINTS[p.scent] ? `/art/print-${PRINTS[p.scent]}.webp` : null;
   return c.json({
-    products: ps.map((p) => ({ id: p.id, name: p.name, price: p.price, stock: p.stock, slug: p.slug, scent: p.scent === DECOR ? "قطعة ديكور" : p.scent, image: image(p) })),
+    products: ps.map((p) => ({ id: p.id, name: p.name, price: p.price, stock: available(p), made: !!p.made_to_order, slug: p.slug, scent: p.scent === DECOR ? "قطعة ديكور" : p.scent, image: image(p) })),
+    scents: namesOf(choices, "scent"), colors: [AS_PHOTO, ...namesOf(choices, "color")],
     rates: rates.map(({ governorate, fee }) => ({ governorate, fee })),
   }, 200, { "cache-control": "no-store" });
 });
@@ -215,7 +242,7 @@ shop.get("/thanks/:key", async (c) => {
   return c.html(shopPage("طلبك وصل", html`<div class="wrap narrow"><h1>طلبك وصلنا</h1>
 <p class="lead">رقم الطلب <b dir="ltr">#${o.id}</b></p>
 <p>هنكلمك على الموبايل نأكد الطلب، وبعدها نشحنه. احتفظ برقم الطلب.</p>
-<ul class="lines">${items.map((i) => html`<li><span>${i.name} × ${i.qty}</span><b>${money(i.unit_price * i.qty)}</b></li>`)}
+<ul class="lines">${items.map((i) => html`<li><span>${i.name} × ${i.qty}${choiceText(i) ? html`<small>${choiceText(i)}</small>` : ""}</span><b>${money(i.unit_price * i.qty)}</b></li>`)}
 <li><span>الشحن</span><b>${money(o.shipping)}</b></li></ul>
 <p class="price">هتدفع عند الاستلام: ${money(o.total)}</p><a class="btn" href="/">ارجع للشموع</a></div>`));
 });

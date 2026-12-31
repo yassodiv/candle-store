@@ -1,15 +1,17 @@
 import { sha256 } from "./services.ts";
-import type { Order, Product, Rate, Status } from "./types.ts";
+import { AS_PHOTO, DECOR } from "./types.ts";
+import type { Choice, Order, Product, Rate, Status } from "./types.ts";
 
 const HOUR = 3_600_000;
 const MAX_PER_PHONE = 5;
 // High on purpose: many customers share one address on Egyptian mobile networks.
 const MAX_PER_IP = 30;
-const MAX_QTY = 20;
+export const MAX_QTY = 20;
 
+export type Line = { id: number; qty: number; scent: string; color: string };
 export type OrderInput = {
   key: string; name: string; phone: string; governorate: string; address: string; notes: string;
-  items: { id: number; qty: number }[]; expectedTotal: number;
+  items: Line[]; expectedTotal: number;
 };
 export type Fail = { ok: false; status: 400 | 409 | 429; message: string; url?: string };
 export type Created = { ok: true; id: number; key: string; total: number };
@@ -48,17 +50,21 @@ export function parseOrder(body: unknown): OrderInput | Fail {
 
   if (!Array.isArray(b.items) || b.items.length === 0) return fail(400, "السلة فاضية.");
   if (b.items.length > 30) return fail(400, "الأصناف كتير في طلب واحد.");
+  const items: Line[] = [];
   const qtyById = new Map<number, number>();
   for (const raw of b.items) {
-    const { id, qty } = (raw ?? {}) as { id?: unknown; qty?: unknown };
+    const { id, qty, ...choice } = (raw ?? {}) as { id?: unknown; qty?: unknown; scent?: unknown; color?: unknown };
     if (!Number.isInteger(id) || !Number.isInteger(qty) || (qty as number) < 1) return fail(400, "فيه صنف غلط في السلة.");
     qtyById.set(id as number, (qtyById.get(id as number) ?? 0) + (qty as number));
+    const line = { id: id as number, qty: qty as number, scent: text(choice.scent).slice(0, 40), color: text(choice.color).slice(0, 40) };
+    const same = items.find((i) => i.id === line.id && i.scent === line.scent && i.color === line.color);
+    same ? (same.qty += line.qty) : items.push(line);
   }
   for (const qty of qtyById.values()) if (qty > MAX_QTY) return fail(400, `أقصى كمية من الصنف الواحد ${MAX_QTY}.`);
 
   return {
     key, name, phone, governorate, address, notes,
-    items: [...qtyById].map(([id, qty]) => ({ id, qty })),
+    items,
     expectedTotal: Number(b.expectedTotal),
   };
 }
@@ -76,7 +82,7 @@ const repeated = (o: Order, fingerprint: string): Created | Fail => o.fingerprin
 
 export async function createOrder(db: D1Database, input: OrderInput, ipHash: string, now = Date.now()): Promise<Created | Fail> {
   const { key: _, ...content } = input;
-  const items = [...input.items].sort((a, b) => a.id - b.id);
+  const items = [...input.items].sort((a, b) => a.id - b.id || (a.scent + a.color < b.scent + b.color ? -1 : 1));
   const fingerprint = await sha256(JSON.stringify({ ...content, items }));
   const existing = await findByKey(db, input.key);
   if (existing) return repeated(existing, fingerprint);
@@ -94,12 +100,18 @@ export async function createOrder(db: D1Database, input: OrderInput, ipHash: str
   const { results } = await db.prepare(`SELECT * FROM products WHERE active = 1 AND id IN (${marks})`)
     .bind(...input.items.map((i) => i.id)).all<Product>();
   const products = new Map(results.map((p) => [p.id, p]));
+  const { results: choices } = await db.prepare("SELECT * FROM choices WHERE active = 1").all<Choice>();
+  const offered = (kind: Choice["kind"], name: string) => choices.some((c) => c.kind === kind && c.name === name);
 
   let subtotal = 0;
-  for (const { id, qty } of input.items) {
+  for (const { id, qty, scent, color } of input.items) {
     const p = products.get(id);
     if (!p) return fail(409, "فيه شمعة في السلة مبقتش متاحة. راجع السلة.");
-    if (p.stock < qty) return fail(409, p.stock === 0 ? `"${p.name}" خلصت.` : `المتاح من "${p.name}" هو ${p.stock} بس.`);
+    const fits = p.made_to_order
+      ? (p.scent === DECOR ? scent === "" : offered("scent", scent)) && (color === AS_PHOTO || offered("color", color))
+      : scent === "" && color === "";
+    if (!fits) return fail(409, `اختيار الريحة أو اللون في "${p.name}" مبقاش متاح. شيلها من السلة واختارها تاني.`);
+    if (!p.made_to_order && p.stock < qty) return fail(409, p.stock === 0 ? `"${p.name}" خلصت.` : `المتاح من "${p.name}" هو ${p.stock} بس.`);
     subtotal += p.price * qty;
   }
   const total = subtotal + rate.fee;
@@ -113,12 +125,12 @@ export async function createOrder(db: D1Database, input: OrderInput, ipHash: str
       db.prepare(`INSERT INTO orders (key,fingerprint,name,phone,governorate,address,notes,subtotal,shipping,total,created_at,updated_at)
                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
         .bind(input.key, fingerprint, input.name, input.phone, input.governorate, input.address, input.notes, subtotal, rate.fee, total, now, now),
-      ...input.items.flatMap(({ id, qty }) => {
+      ...input.items.flatMap(({ id, qty, scent, color }) => {
         const p = products.get(id)!;
         return [
-          db.prepare(`INSERT INTO order_items (order_id,product_id,name,unit_price,qty)
-                      SELECT id, ?, ?, ?, ? FROM orders WHERE key = ?`).bind(id, p.name, p.price, qty, input.key),
-          db.prepare("UPDATE products SET stock = stock - ? WHERE id = ?").bind(qty, id),
+          db.prepare(`INSERT INTO order_items (order_id,product_id,name,unit_price,qty,scent,color,from_stock)
+                      SELECT id, ?, ?, ?, ?, ?, ?, ? FROM orders WHERE key = ?`).bind(id, p.name, p.price, qty, scent, color, p.made_to_order ? 0 : 1, input.key),
+          ...(p.made_to_order ? [] : [db.prepare("UPDATE products SET stock = stock - ? WHERE id = ?").bind(qty, id)]),
         ];
       }),
       db.prepare("DELETE FROM rate_hits WHERE at < ?").bind(now - HOUR),
@@ -152,8 +164,8 @@ export async function changeStatus(
   // The stock update checks `from` too, so two open tabs cannot restock the same order twice.
   const steps = restock
     ? [db.prepare(`UPDATE products
-          SET stock = stock + (SELECT qty FROM order_items WHERE order_id = ?1 AND product_id = products.id)
-          WHERE id IN (SELECT product_id FROM order_items WHERE order_id = ?1)
+          SET stock = stock + (SELECT SUM(qty) FROM order_items WHERE order_id = ?1 AND product_id = products.id AND from_stock = 1)
+          WHERE id IN (SELECT product_id FROM order_items WHERE order_id = ?1 AND from_stock = 1)
             AND EXISTS (SELECT 1 FROM orders WHERE id = ?1 AND status = ?2)`).bind(id, from), move]
     : [move];
   const res = await db.batch(steps);

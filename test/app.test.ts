@@ -385,3 +385,68 @@ test("robots.txt and the sitemap list the pages on sale", async () => {
     assert.equal(canonical(await page.text()), url);
   }
 });
+
+const madePieces = async () => {
+  await homePieces();
+  await env.DB.batch(["UPDATE choices SET active = 1", "UPDATE products SET made_to_order = 1, stock = 0 WHERE id IN (1, 3)"].map((q) => env.DB.prepare(q)));
+};
+
+test("a made-to-order candle is on sale without stock and offers every scent and color", async () => {
+  await madePieces();
+  const page = await piece("navy");
+  for (const part of ['name="scent" value="الورد" checked', 'name="scent" value="العود"', 'name="color" value="زي الصورة" checked', 'name="color" value="نبيتي"', "data-add="]) assert.ok(page.includes(part), part);
+  assert.ok(!page.includes("خلصت") && !page.includes("فاضل"));
+  const asked = await (await call(`/candles/navy?scent=${encodeURIComponent("العود")}`)).text();
+  assert.ok(asked.includes('name="scent" value="العود" checked'));
+  const tray = await piece("tray");
+  assert.ok(tray.includes('name="color"') && !tray.includes('name="scent"'));
+  assert.ok(!(await piece("terra")).includes('name="color"'), "a ready piece has nothing to choose");
+});
+
+test("home sends made-to-order pieces to their page, and every scent finds them", async () => {
+  await madePieces();
+  const page = await home();
+  assert.ok(page.includes('href="/candles/navy">اختار ريحتها ولونها') && page.includes('href="/candles/tray">اختار لونها'));
+  assert.ok(page.includes('data-filter="الفانيليا"'));
+  const vanilla = await home("الفانيليا");
+  assert.deepEqual(names(vanilla), ["الكحلي"]);
+  assert.ok(vanilla.includes(`href="/candles/navy?scent=${encodeURIComponent("الفانيليا")}">اختار`));
+});
+
+test("the choice reaches the thank-you page, the dashboard, the CSV and the Telegram alert", async () => {
+  await madePieces();
+  await env.DB.prepare("UPDATE shipping_rates SET fee = 60 WHERE governorate = 'القاهرة'").run();
+  const res = await order(body({ items: [{ id: 1, qty: 1, scent: "العود", color: "نبيتي" }], expectedTotal: 510 }));
+  assert.equal(res.status, 201);
+  const { id, url } = await res.json() as { id: number; url: string };
+  const text = "الريحة: العود، اللون: نبيتي";
+  const real = globalThis.fetch;
+  let sent = "";
+  globalThis.fetch = (async (_url: unknown, init: RequestInit) => { sent = String(init.body); return new Response(""); }) as typeof fetch;
+  try { await notifyOwner({ ...env, TELEGRAM_BOT_TOKEN: "test", TELEGRAM_CHAT_ID: "1" }, id, LIVE); } finally { globalThis.fetch = real; }
+  assert.ok(sent.includes(text));
+  for (const path of [url, `/admin/orders/${id}`, "/admin/orders.csv"]) assert.ok((await (await call(path)).text()).includes(text), path);
+});
+
+test("the owner adds and hides scents and colors, and cannot hide every scent", async () => {
+  await madePieces();
+  const keep = { "scent:الورد": "1", "color:أسود": "1", "tint:أسود": "#111111" };
+  assert.equal((await form("/admin/choices", { ...keep, new_scent: "لافندر", new_color: "موف", new_tint: "#8866aa" })).status, 303);
+  const page = await piece("navy");
+  assert.ok(page.includes('value="لافندر"') && page.includes('value="موف"') && page.includes("#8866aa"));
+  assert.ok(!page.includes('value="العود"') && !page.includes('value="نبيتي"'));
+  assert.ok((await (await call("/admin/choices")).text()).includes("العود"), "a hidden one can be shown again");
+  for (const bad of [{ new_scent: "ديكور" }, { new_scent: "الورد" }, { new_color: "زي الصورة" }, { new_color: "a|b" }] as Record<string, string>[]) assert.equal((await form("/admin/choices", { ...keep, ...bad })).status, 400, JSON.stringify(bad));
+  assert.equal((await form("/admin/choices", {})).status, 400);
+  await env.DB.batch(["DELETE FROM choices WHERE name IN ('لافندر','موف')", "UPDATE choices SET active = 1"].map((q) => env.DB.prepare(q)));
+});
+
+test("the owner marks a piece as made to order", async () => {
+  await homePieces();
+  const f = { name: "الكحلي", scent: "الورد", price: "450", stock: "0", active: "1" };
+  assert.equal((await form("/admin/products/1", { ...f, made_to_order: "1" })).status, 303);
+  assert.ok((await piece("navy")).includes('name="color"'));
+  assert.ok((await (await call("/admin/products")).text()).includes("بالأوردر"));
+  await form("/admin/products/1", f);
+  assert.ok(!(await piece("navy")).includes('name="color"'));
+});
